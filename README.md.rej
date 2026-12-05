@@ -1,0 +1,42 @@
+--- README.md
++++ README.md
+@@ -1 +1,38 @@
+-# Ascension-Dreams-
++# Ascension Dreams
++
++Ascension Dreams is a local-first Tauri v2 desktop console for AI-assisted engineering, operations, and defensive security. It opens in a native OS window and bundles its complete UI from `ui/`—there is no browser server, frontend package manager, external font, or CDN dependency.
++
++## Run and package
++
++Install Rust and the Tauri v2 system prerequisites for your platform. On Linux, install the WebKitGTK 4.1, GTK 3, and app-indicator development packages required by Tauri. Then run from the Tauri crate directory:
++
++```sh
++cd src-tauri
++cargo tauri dev
++cargo check
++cargo tauri build
++```
++
++`cargo tauri` requires the Tauri CLI (`cargo install tauri-cli --version '^2'`). Linux startup sets `WEBKIT_DISABLE_DMABUF_RENDERER=1` before Tauri initializes. `src-tauri/tauri.conf.json` points directly to the bundled `../ui` files; no local HTTP server or JavaScript build step is started.
++
++## First launch and local data
++
++On first launch, create a username and optionally store a PIN. Subsequent launches automatically sign into the saved profile. Profile settings can update the username, title, or PIN, or reset only the profile while preserving project data.
++
++The initial project is the process working directory. Choose another folder from the top bar at any time. SQLite uses WAL mode, `synchronous=NORMAL`, foreign keys, parameterized queries, and additive migrations. The database is stored in the OS app-data directory; an existing `ascension_dreams.db` in the working directory is reused, and `ASCENSION_DB_PATH` can explicitly select a database file. On Unix, database, WAL, and SHM files are restricted to mode `0600` where supported.
++
++## Providers and agents
++
++Paste a provider key into **Add agent**. Recognized prefixes select Groq, Gemini, Anthropic, OpenRouter, Cerebras, or OpenAI; DeepSeek is available as an explicit provider override for the ambiguous `sk-` prefix. The app requests the provider's live model list in the background and falls back to the current provider defaults if the endpoint is unavailable. Keys are sent only to the selected provider, stored in local SQLite, and never returned to the frontend in clear text.
++
++The role preset supplies the system prompt, team, write permission, and routing alias. The task queue matches unassigned work to an available stage-appropriate agent. If a task has no path list, safe project-relative paths are inferred from its text and the repository tree; inference returns an empty allowlist rather than broadening access when no safe match is found.
++
++## Execution boundaries
++
++- Run starts the persistent queue worker. Successful tasks advance through Plan → Dev → QA → Red → Blue → Shipped, with the next stage routed to an available matching role.
++- Agents receive only bounded project context and their task's allowlisted files. The worker rejects traversal, symlinks, credential paths, protected dependency/build directories, oversized context, and writes outside the project root. Writes are atomic; agents cannot execute shell commands.
++- Red Team probing is limited to one read-only HTTP `HEAD` request against `localhost` or a loopback IP. Redirects are disabled and hostnames are pinned to resolved loopback addresses.
++- Provider calls use Rust `reqwest` with Rustls. The router supports OpenAI-compatible chat APIs and Anthropic's native Messages API, and stores real response latency, HTTP status, token counts, and rate-limit state in SQLite.
++- API keys are stored locally but are not encrypted at rest. Keep the OS account and database private.
++
++The frontend uses a system sans-serif/monospace stack and inline SVG icons. The analytics views render SVG axes, grids, zero baselines, and muted empty-state donut rings before telemetry exists.

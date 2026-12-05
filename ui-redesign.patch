@@ -1,0 +1,2270 @@
+diff --git a/ui/index.html b/ui/index.html
+index ddcac7e..5d33dfc 100644
+--- a/ui/index.html
++++ b/ui/index.html
+@@ -2,23 +2,23 @@
+ <html lang="en">
+ <head>
+   <meta charset="utf-8">
+-  <meta name="viewport" content="width=device-width,initial-scale=1">
++  <meta name="viewport" content="width=device-width, initial-scale=1">
+   <meta name="color-scheme" content="dark">
+-  <meta name="theme-color" content="#090B10">
++  <meta name="theme-color" content="#07080C">
+   <title>Ascension Dreams</title>
+   <link rel="stylesheet" href="styles.css">
+ </head>
+ <body>
+   <div id="app">
+-    <section id="gate" class="gate hidden" aria-live="polite"></section>
+-    <section id="workspace" class="workspace hidden">
+-      <header id="topbar" class="topbar"></header>
+-      <div class="frame">
+-        <nav id="rail" class="rail" aria-label="Workspace navigation"></nav>
++    <section id="gate" class="gate is-hidden" aria-live="polite"></section>
++    <section id="workspace" class="app-shell is-hidden">
++      <aside id="sidebar" class="sidebar" aria-label="Primary navigation"></aside>
++      <div class="main-shell">
++        <header id="topbar" class="topbar"></header>
+         <main id="content" class="content" tabindex="-1"></main>
+-        <aside id="ops-drawer" class="ops-drawer" aria-label="Ops Manager"></aside>
+       </div>
+     </section>
++    <div id="drawer-layer"></div>
+     <div id="modal-root"></div>
+     <div id="toast-root" class="toast-root" aria-live="polite"></div>
+   </div>
+diff --git a/ui/styles.css b/ui/styles.css
+index ed6ea9a..209ae9b 100644
+--- a/ui/styles.css
++++ b/ui/styles.css
+@@ -1,191 +1,486 @@
+-*{box-sizing:border-box}
+-:root{color-scheme:dark;--canvas:#090B10;--surface:#11151E;--surface-2:#171C28;--surface-3:#1E2433;--line:rgba(255,255,255,.07);--line-strong:rgba(255,255,255,.12);--text:#F4F7FB;--muted:#8792A4;--subtle:#5D6778;--blue:#38BDF8;--blue-wash:rgba(56,189,248,.12);--amber:#F59E0B;--red:#F43F5E;--green:#10B981;--purple:#A78BFA;--radius:14px;--radius-sm:10px;--ease:180ms cubic-bezier(.16,1,.3,1);font-family:Inter,ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;font-synthesis:none;text-rendering:optimizeLegibility;-webkit-font-smoothing:antialiased}
+-html,body,#app{width:100%;height:100%;margin:0;overflow:hidden;background:var(--canvas);color:var(--text)}
+-body{font-size:13px;line-height:1.45}
+-button,input,select,textarea{font:inherit;color:inherit}
+-button{border:0;cursor:pointer}
+-button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:2px solid rgba(56,189,248,.8);outline-offset:2px}
+-.hidden{display:none!important}
+-.workspace{height:100%;display:flex;flex-direction:column;background:radial-gradient(ellipse at 48% -26%,rgba(38,72,104,.17),transparent 55%),var(--canvas)}
+-.topbar{height:64px;flex:0 0 64px;display:flex;align-items:center;gap:20px;padding:0 20px;border-bottom:1px solid var(--line);background:rgba(9,11,16,.94);z-index:4}
+-.brand{display:flex;align-items:center;gap:10px;min-width:210px;font-size:14px;font-weight:760;letter-spacing:-.025em}
+-.brand-mark{width:28px;height:28px;display:grid;place-items:center;border:1px solid rgba(56,189,248,.24);border-radius:9px;background:linear-gradient(145deg,rgba(56,189,248,.2),rgba(56,189,248,.035));color:var(--blue)}
+-.brand-mark svg{width:19px;height:19px}
+-.project-control{display:flex;align-items:center;gap:9px;min-width:200px;max-width:min(42vw,620px);height:36px;padding:0 8px 0 11px;border:1px solid var(--line);border-radius:10px;background:var(--surface);color:var(--muted);transition:background var(--ease),border-color var(--ease)}
+-.project-control:hover{background:var(--surface-2);border-color:var(--line-strong)}
+-.project-control svg{width:16px;height:16px;color:var(--blue);flex:none}
+-.project-path{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#C5CEDA;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px}
+-.project-select{width:30px;height:28px;margin-left:auto;display:grid;place-items:center;border-radius:7px;background:transparent;color:var(--muted);transition:background var(--ease),color var(--ease)}
+-.project-select:hover{background:var(--surface-3);color:var(--text)}
+-.top-spacer{flex:1}
+-.user-pill{height:36px;display:flex;align-items:center;gap:9px;padding:0 11px;border:1px solid var(--line);border-radius:999px;background:var(--surface);color:#DDE5EF;transition:background var(--ease),border-color var(--ease)}
+-.user-pill:hover{background:var(--surface-2);border-color:var(--line-strong)}
+-.user-avatar{width:22px;height:22px;display:grid;place-items:center;border-radius:50%;background:var(--blue-wash);color:var(--blue);font-size:10px;font-weight:800}
+-.user-name{max-width:110px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px;font-weight:650}
+-.run-button,.button-primary,.button-secondary,.button-danger,.icon-button,.button-quiet{display:inline-flex;align-items:center;justify-content:center;gap:8px;border-radius:10px;transition:transform var(--ease),background var(--ease),border-color var(--ease),color var(--ease),box-shadow var(--ease)}
+-.run-button{height:36px;padding:0 15px;background:var(--blue);color:#06111A;font-size:11px;font-weight:800;letter-spacing:.03em;box-shadow:0 3px 16px rgba(56,189,248,.18)}
+-.run-button:hover,.button-primary:hover{transform:translateY(-1px);box-shadow:0 7px 24px rgba(56,189,248,.22)}
+-.run-button.is-running{background:rgba(245,158,11,.95);color:#1A1204;box-shadow:0 3px 16px rgba(245,158,11,.14)}
+-.run-button svg,.button-primary svg,.button-secondary svg,.button-danger svg,.icon-button svg,.button-quiet svg{width:15px;height:15px;flex:none}
+-.frame{height:calc(100% - 64px);min-height:0;display:flex}
+-.rail{width:64px;flex:0 0 64px;display:flex;flex-direction:column;align-items:center;gap:7px;padding:14px 8px;border-right:1px solid var(--line);background:rgba(9,11,16,.82)}
+-.rail-divider{width:28px;height:1px;margin:6px 0;background:var(--line)}
+-.rail-button{position:relative;width:42px;height:42px;display:grid;place-items:center;border:1px solid transparent;border-radius:12px;background:transparent;color:#758094;transition:background var(--ease),color var(--ease),border-color var(--ease),transform var(--ease)}
+-.rail-button svg{width:19px;height:19px}
+-.rail-button:hover{background:var(--surface-2);color:#D8E3EF;transform:translateY(-1px)}
+-.rail-button.active{background:var(--blue-wash);border-color:rgba(56,189,248,.18);color:var(--blue)}
+-.rail-button[aria-label]:hover::after{content:attr(aria-label);position:absolute;left:50px;top:50%;transform:translateY(-50%);z-index:9;padding:7px 9px;border:1px solid var(--line-strong);border-radius:8px;background:#151A24;color:var(--text);font-size:11px;white-space:nowrap;box-shadow:0 8px 20px rgba(0,0,0,.3);pointer-events:none}
+-.rail-bottom{margin-top:auto}
+-.content{min-width:0;flex:1;overflow:auto;padding:28px clamp(20px,3vw,42px) 42px;scrollbar-width:thin;scrollbar-color:#293244 transparent}
+-.content-inner{max-width:1500px;margin:0 auto;animation:view-in 180ms cubic-bezier(.16,1,.3,1)}
+-@keyframes view-in{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:translateY(0)}}
+-.page-header{display:flex;align-items:center;justify-content:space-between;gap:16px;margin:0 0 22px}
+-.page-title{margin:0;color:var(--text);font-size:23px;line-height:1.2;font-weight:760;letter-spacing:-.04em}
+-.page-actions{display:flex;align-items:center;gap:9px}
+-.button-primary{min-height:36px;padding:0 13px;background:var(--blue);color:#07121B;font-size:11px;font-weight:780}
+-.button-secondary{min-height:34px;padding:0 12px;border:1px solid var(--line-strong);background:var(--surface);color:#D3DCE8;font-size:11px;font-weight:650}
+-.button-secondary:hover,.button-quiet:hover{background:var(--surface-2);border-color:rgba(255,255,255,.18);color:var(--text)}
+-.button-danger{min-height:32px;padding:0 11px;border:1px solid rgba(244,63,94,.22);background:rgba(244,63,94,.08);color:#FB7185;font-size:11px;font-weight:650}
+-.button-danger:hover{background:rgba(244,63,94,.15);border-color:rgba(244,63,94,.4)}
+-.button-quiet{min-height:32px;padding:0 10px;border:1px solid transparent;background:transparent;color:var(--muted);font-size:11px;font-weight:620}
+-.icon-button{width:34px;height:34px;border:1px solid var(--line);background:var(--surface);color:var(--muted)}
+-.icon-button:hover{background:var(--surface-2);color:var(--text);border-color:var(--line-strong)}
+-.card{min-width:0;padding:17px;border:1px solid var(--line);border-radius:var(--radius);background:linear-gradient(155deg,rgba(255,255,255,.012),transparent 48%),var(--surface);transition:transform var(--ease),border-color var(--ease),background var(--ease),box-shadow var(--ease)}
+-.card:hover{border-color:rgba(255,255,255,.105);box-shadow:0 9px 26px rgba(0,0,0,.12)}
+-.card-title-row{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:14px}
+-.card-title{margin:0;color:#DCE4EF;font-size:12px;font-weight:700;letter-spacing:-.01em}
+-.card-kicker{color:var(--subtle);font-size:10px;font-weight:650;text-transform:uppercase;letter-spacing:.08em}
+-.kpi-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin-bottom:14px}
+-.kpi-card{position:relative;min-height:105px;padding:15px 16px;overflow:hidden}
+-.kpi-label{display:flex;align-items:center;gap:8px;color:var(--muted);font-size:10px;font-weight:670;letter-spacing:.06em;text-transform:uppercase}
+-.kpi-icon{width:25px;height:25px;display:grid;place-items:center;border:1px solid var(--line);border-radius:8px;color:var(--blue);background:rgba(56,189,248,.06)}
+-.kpi-icon svg{width:14px;height:14px}
+-.kpi-value{margin-top:12px;color:#F4F7FB;font-size:25px;line-height:1;font-weight:760;letter-spacing:-.045em}
+-.kpi-foot{margin-top:7px;color:var(--subtle);font-size:10px}
+-.dashboard-grid{display:grid;grid-template-columns:minmax(0,1.65fr) minmax(280px,1fr);gap:13px;margin-bottom:13px}
+-.dashboard-grid.three{grid-template-columns:repeat(3,minmax(0,1fr))}
+-.chart-card{min-height:300px}
+-.chart-container{width:100%;height:212px;margin-top:3px}
+-.line-chart{width:100%;height:100%;overflow:visible}
+-.chart-grid-line{stroke:rgba(255,255,255,.06);stroke-width:1;stroke-dasharray:3 5}
+-.chart-zero-axis{stroke:rgba(255,255,255,.14);stroke-width:1}
+-.chart-axis-label{fill:#667184;font-size:9px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
+-.chart-series{fill:none;stroke:#38BDF8;stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round;filter:drop-shadow(0 0 5px rgba(56,189,248,.16))}
+-.chart-point{fill:#B6ECFF;stroke:#38BDF8;stroke-width:2}
+-.donut-wrap{min-height:235px;display:flex;align-items:center;justify-content:center;gap:16px}
+-.donut-chart{width:155px;height:155px;flex:0 0 155px;overflow:visible}
+-.donut-segment{transition:stroke-dasharray var(--ease),stroke-dashoffset var(--ease)}
+-.donut-center-value{fill:var(--text);font-size:26px;font-weight:760;letter-spacing:-.04em}
+-.donut-center-label{fill:var(--muted);font-size:8px;font-weight:700;letter-spacing:.14em}
+-.donut-legend{display:flex;flex-direction:column;gap:8px;min-width:105px}
+-.donut-legend-item{display:grid;grid-template-columns:8px minmax(45px,1fr) 22px 31px;align-items:center;gap:7px;color:var(--muted);font-size:10px}
+-.legend-swatch{width:7px;height:7px;border-radius:2px;background:var(--swatch)}
+-.legend-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#AAB4C3}
+-.legend-value{color:#E6EDF5;text-align:right;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:10px}
+-.legend-percent{padding:2px 4px;border:1px solid var(--line);border-radius:999px;color:#91A0B3;text-align:center;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:9px}
+-.data-table-wrap{width:100%;overflow:auto}
+-.data-table{width:100%;border-collapse:collapse;text-align:left}
+-.data-table th{padding:10px 12px;border-bottom:1px solid var(--line);color:#657186;font-size:9px;font-weight:730;letter-spacing:.1em;text-transform:uppercase;white-space:nowrap}
+-.data-table td{padding:12px;border-bottom:1px solid rgba(255,255,255,.045);color:#C7D0DD;font-size:11px;vertical-align:middle}
+-.data-table tr:last-child td{border-bottom:0}
+-.data-table tbody tr{transition:background var(--ease)}
+-.data-table tbody tr:hover{background:rgba(255,255,255,.022)}
+-.data-table .mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;color:#9BA8BA;font-size:10px}
+-.task-title-cell{font-weight:650;color:#E9EEF5!important}
+-.stage-select,.field-input,.field-select,.field-textarea{width:100%;min-height:36px;padding:8px 10px;border:1px solid var(--line-strong);border-radius:10px;background:#0D1118;color:#DCE4EF;transition:border-color var(--ease),background var(--ease),box-shadow var(--ease)}
+-.stage-select{min-width:108px;min-height:29px;padding:4px 25px 4px 8px;border-color:var(--line);font-size:10px}
+-.field-input:hover,.field-select:hover,.field-textarea:hover{border-color:rgba(255,255,255,.18)}
+-.field-input:focus,.field-select:focus,.field-textarea:focus{border-color:rgba(56,189,248,.56);background:#101722;box-shadow:0 0 0 3px rgba(56,189,248,.08);outline:0}
+-.field-textarea{min-height:88px;resize:vertical;line-height:1.55}
+-.field-label{display:block;margin:0 0 6px;color:#9CA8B9;font-size:10px;font-weight:670;letter-spacing:.045em}
+-.form-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+-.form-stack{display:flex;flex-direction:column;gap:13px}
+-.form-note{color:var(--muted);font-size:10px}
+-.form-row{display:flex;align-items:center;gap:9px}
+-.form-row>*{min-width:0}
+-.form-row .grow{flex:1}
+-.badge{display:inline-flex;align-items:center;min-height:22px;padding:3px 8px;border:1px solid var(--line);border-radius:999px;background:rgba(255,255,255,.025);color:#AAB4C3;font-size:9px;font-weight:700;letter-spacing:.045em;white-space:nowrap}
+-.badge.blue{border-color:rgba(56,189,248,.22);background:rgba(56,189,248,.08);color:#7DD3FC}
+-.badge.amber{border-color:rgba(245,158,11,.2);background:rgba(245,158,11,.08);color:#FBBF24}
+-.badge.green{border-color:rgba(16,185,129,.22);background:rgba(16,185,129,.08);color:#34D399}
+-.badge.red{border-color:rgba(244,63,94,.2);background:rgba(244,63,94,.08);color:#FB7185}
+-.badge.purple{border-color:rgba(167,139,250,.2);background:rgba(167,139,250,.08);color:#C4B5FD}
+-.agent-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:13px}
+-.agent-card{display:flex;flex-direction:column;gap:13px;min-height:230px}
+-.agent-header{display:flex;align-items:flex-start;justify-content:space-between;gap:10px}
+-.agent-mark{width:36px;height:36px;display:grid;place-items:center;border:1px solid rgba(56,189,248,.2);border-radius:11px;background:rgba(56,189,248,.08);color:var(--blue)}
+-.agent-mark svg{width:18px;height:18px}
+-.agent-identity{display:flex;align-items:center;gap:10px;min-width:0}
+-.agent-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#F0F4F8;font-size:13px;font-weight:720}
+-.agent-role{margin-top:3px;color:var(--muted);font-size:10px}
+-.agent-meta{display:flex;flex-wrap:wrap;gap:6px}
+-.agent-model{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#9CA8B9;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:10px}
+-.agent-actions{display:flex;align-items:center;gap:7px;margin-top:auto;padding-top:10px;border-top:1px solid var(--line)}
+-.agent-actions .spacer{flex:1}
+-.prompt-editor{width:100%;min-height:96px;padding:9px 10px;border:1px solid var(--line);border-radius:9px;background:#0C1016;color:#B7C2D0;font-size:10px;line-height:1.5;resize:vertical}
+-.empty-state{min-height:150px;display:flex;align-items:center;justify-content:center;padding:24px;color:#6C788A;text-align:center;font-size:11px}
+-.empty-state strong{display:block;margin-bottom:7px;color:#C6D0DE;font-size:13px}
+-.split-card{display:grid;grid-template-columns:minmax(0,1fr) minmax(230px,.7fr);gap:14px}
+-.metrics-row{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-bottom:12px}
+-.metric-tile{padding:13px;border:1px solid var(--line);border-radius:11px;background:rgba(255,255,255,.015)}
+-.metric-tile .value{color:#F2F6FA;font-size:18px;font-weight:740}
+-.metric-tile .label{margin-top:4px;color:var(--muted);font-size:9px;text-transform:uppercase;letter-spacing:.08em}
+-.ops-drawer{width:338px;flex:0 0 338px;min-width:0;display:flex;flex-direction:column;border-left:1px solid var(--line);background:rgba(13,16,23,.94);transition:width var(--ease),flex-basis var(--ease),opacity var(--ease)}
+-.ops-drawer.collapsed{width:0;flex-basis:0;border-left:0;opacity:0;overflow:hidden}
+-.drawer-header{height:57px;flex:0 0 57px;display:flex;align-items:center;justify-content:space-between;padding:0 16px;border-bottom:1px solid var(--line)}
+-.drawer-tabs{display:flex;gap:5px;padding:8px 12px 0;border-bottom:1px solid var(--line)}
+-.drawer-tabs .button-quiet{min-height:27px;padding:0 9px;border-radius:7px}
+-.drawer-tabs .button-quiet.active{background:rgba(56,189,248,.09);color:#7DD3FC}
+-.drawer-title{display:flex;align-items:center;gap:9px;color:#E7EEF7;font-size:12px;font-weight:730}
+-.drawer-title svg{width:16px;height:16px;color:var(--blue)}
+-.drawer-feed{flex:1;overflow:auto;padding:14px 13px;scrollbar-width:thin;scrollbar-color:#293244 transparent}
+-.chat-message{max-width:94%;margin:0 0 11px;padding:10px 11px;border:1px solid var(--line);border-radius:12px;background:#121722;color:#C5CFDC;font-size:11px;line-height:1.55;overflow-wrap:anywhere}
+-.chat-message.ceo{margin-left:auto;border-color:rgba(56,189,248,.17);background:rgba(56,189,248,.07);color:#D9F2FC}
+-.chat-message.system{border-color:rgba(245,158,11,.13);background:rgba(245,158,11,.045);color:#C8B88F}
+-.chat-role{margin-bottom:4px;color:#718097;font-size:8px;font-weight:760;letter-spacing:.11em;text-transform:uppercase}
+-.chat-compose{padding:11px 12px;border-top:1px solid var(--line)}
+-.chat-compose textarea{width:100%;min-height:66px;max-height:150px;resize:vertical;padding:10px;border:1px solid var(--line);border-radius:10px;background:#090D13;color:#E6EDF5;font-size:11px;line-height:1.5}
+-.chat-compose-row{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:9px}
+-.priority-toggle{display:inline-flex;align-items:center;gap:7px;color:#9BA6B5;font-size:10px;cursor:pointer;user-select:none}
+-.priority-toggle input{accent-color:var(--amber)}
+-.chat-actions{display:flex;align-items:center;gap:7px}
+-.modal-backdrop{position:fixed;inset:0;z-index:20;display:grid;place-items:center;padding:24px;background:rgba(2,4,8,.72);backdrop-filter:blur(10px);animation:fade-in 140ms ease-out}
+-@keyframes fade-in{from{opacity:0}to{opacity:1}}
+-.modal{width:min(540px,100%);max-height:min(86vh,820px);overflow:auto;border:1px solid rgba(255,255,255,.11);border-radius:16px;background:linear-gradient(150deg,rgba(255,255,255,.025),transparent 45%),#10141D;box-shadow:0 26px 90px rgba(0,0,0,.55);animation:modal-in 180ms cubic-bezier(.16,1,.3,1)}
+-@keyframes modal-in{from{opacity:.5;transform:translateY(8px) scale(.985)}to{opacity:1;transform:translateY(0) scale(1)}}
+-.modal-header{display:flex;align-items:center;justify-content:space-between;padding:18px 20px;border-bottom:1px solid var(--line)}
+-.modal-title{margin:0;font-size:15px;font-weight:740;letter-spacing:-.025em}
+-.modal-body{padding:19px 20px}
+-.modal-footer{display:flex;justify-content:flex-end;gap:8px;padding:14px 20px;border-top:1px solid var(--line)}
+-.advanced-toggle{display:flex;align-items:center;justify-content:space-between;padding:10px 0 0;color:#9BA6B7;font-size:10px;cursor:pointer;user-select:none}
+-.advanced-panel{display:grid;grid-template-columns:1fr 1fr;gap:11px;margin-top:12px;padding:12px;border:1px solid var(--line);border-radius:11px;background:rgba(255,255,255,.018)}
+-.detected-line{min-height:18px;color:#7DD3FC;font-size:10px}
+-.model-help{color:#697587;font-size:9px}
+-.progress-track{height:5px;overflow:hidden;border-radius:999px;background:#202737}
+-.progress-fill{height:100%;border-radius:inherit;background:linear-gradient(90deg,#38BDF8,#10B981);transition:width var(--ease)}
+-.setting-section{margin-bottom:14px}
+-.setting-section:last-child{margin-bottom:0}
+-.settings-grid{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+-.setting-danger{border-color:rgba(244,63,94,.16)}
+-.finding-card{display:grid;grid-template-columns:100px minmax(0,1fr) auto;align-items:start;gap:11px;padding:13px 0;border-bottom:1px solid rgba(255,255,255,.05)}
+-.finding-card:last-child{border-bottom:0}
+-.finding-title{color:#E5ECF4;font-size:11px;font-weight:670}
+-.finding-desc{margin-top:4px;color:#98A4B4;font-size:10px;line-height:1.5}
+-.timestamp{color:#697587;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:9px;white-space:nowrap}
+-.toast-root{position:fixed;right:19px;bottom:18px;z-index:40;display:flex;flex-direction:column;gap:8px;pointer-events:none}
+-.toast{max-width:min(430px,calc(100vw - 38px));padding:11px 14px;border:1px solid var(--line-strong);border-radius:11px;background:#171D28;color:#E7EEF7;font-size:11px;box-shadow:0 12px 35px rgba(0,0,0,.38);animation:toast-in 180ms cubic-bezier(.16,1,.3,1)}
+-.toast.error{border-color:rgba(244,63,94,.27);color:#FDA4AF}
+-@keyframes toast-in{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:translateY(0)}}
+-.gate{height:100%;display:grid;place-items:center;padding:24px;background:radial-gradient(ellipse at 50% 33%,rgba(56,189,248,.075),transparent 50%),var(--canvas)}
+-.gate-card{width:min(440px,100%);padding:27px;border:1px solid var(--line-strong);border-radius:16px;background:linear-gradient(145deg,rgba(255,255,255,.025),transparent 50%),var(--surface);box-shadow:0 24px 90px rgba(0,0,0,.38)}
+-.gate-brand{display:flex;align-items:center;gap:11px;margin-bottom:23px;font-size:15px;font-weight:760;letter-spacing:-.025em}
+-.gate-title{margin:0 0 19px;font-size:20px;font-weight:750;letter-spacing:-.035em}
+-.gate-form{display:flex;flex-direction:column;gap:14px}
+-
+-.mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+-.muted{color:var(--muted)}
+-.green-text{color:#34D399}.amber-text{color:#FBBF24}.blue-text{color:#7DD3FC}.red-text{color:#FB7185}
+-@media(max-width:1280px){.ops-drawer{width:300px;flex-basis:300px}.agent-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.dashboard-grid.three{grid-template-columns:repeat(2,minmax(0,1fr))}.dashboard-grid.three .card:last-child{grid-column:span 2}}
+-@media(max-width:1050px){.brand{min-width:180px}.project-control{max-width:32vw}.ops-drawer{width:0;flex-basis:0;opacity:0;overflow:hidden;border-left:0}.dashboard-grid{grid-template-columns:1fr}.dashboard-grid.three{grid-template-columns:1fr 1fr}.dashboard-grid.three .card:last-child{grid-column:auto}.settings-grid{grid-template-columns:1fr}}
+-@media(max-width:720px){.topbar{gap:9px;padding:0 10px}.brand{min-width:0;font-size:12px}.brand-mark{width:27px;height:27px}.project-control{min-width:0;max-width:none;flex:1}.project-path{max-width:100px}.user-pill{padding:0 8px}.user-name{max-width:70px}.run-button{width:37px;padding:0;font-size:0}.run-button svg{width:17px;height:17px}.rail{width:54px;flex-basis:54px;padding:12px 5px}.rail-button{width:40px;height:40px}.content{padding:20px 13px 28px}.page-title{font-size:20px}.kpi-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.kpi-card{min-height:94px;padding:12px}.dashboard-grid.three{grid-template-columns:1fr}.dashboard-grid.three .card:last-child{grid-column:auto}.agent-grid{grid-template-columns:1fr}.form-grid{grid-template-columns:1fr}.advanced-panel{grid-template-columns:1fr}.metrics-row{grid-template-columns:1fr 1fr}.finding-card{grid-template-columns:80px minmax(0,1fr)}.finding-card>.timestamp{grid-column:2}.page-header{align-items:flex-start}.page-actions{flex-wrap:wrap;justify-content:flex-end}.donut-wrap{gap:8px}.donut-chart{width:135px;height:135px;flex-basis:135px}}
+-@media(prefers-reduced-motion:reduce){*,*::before,*::after{scroll-behavior:auto!important;animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}}
++:root {
++  color-scheme: dark;
++  --bg: #07080c;
++  --surface: #0b0d12;
++  --surface-raised: #10131a;
++  --surface-hover: #141821;
++  --surface-active: #181d28;
++  --line: #1c202b;
++  --line-strong: #292f3c;
++  --text: #e8edf5;
++  --text-soft: #a4adbc;
++  --muted: #747d8e;
++  --faint: #4e5665;
++  --ice: #38bdf8;
++  --ice-bright: #65cef9;
++  --gold: #f59e0b;
++  --mint: #10b981;
++  --violet: #a78bfa;
++  --rose: #f43f5e;
++  --sidebar-width: 220px;
++  --sidebar-collapsed: 68px;
++  --header-height: 56px;
++  --radius-sm: 7px;
++  --radius-md: 11px;
++  --radius-lg: 15px;
++  font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
++  font-synthesis: none;
++  text-rendering: optimizeLegibility;
++  -webkit-font-smoothing: antialiased;
++  -moz-osx-font-smoothing: grayscale;
++}
++
++* { box-sizing: border-box; }
++html, body { width: 100%; min-width: 360px; min-height: 100%; margin: 0; background: var(--bg); }
++body { color: var(--text); font-size: 13px; letter-spacing: -.01em; }
++button, input, select, textarea { color: inherit; font: inherit; }
++button { border: 0; }
++button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible, summary:focus-visible { outline: 2px solid rgb(56 189 248 / 78%); outline-offset: 2px; }
++button:disabled { cursor: not-allowed !important; opacity: .54; }
++::selection { color: #071019; background: #8cdcf8; }
++::-webkit-scrollbar { width: 6px; height: 6px; }
++::-webkit-scrollbar-track { background: transparent; }
++::-webkit-scrollbar-thumb { border-radius: 999px; background: #303642; }
++::-webkit-scrollbar-thumb:hover { background: #454d5d; }
++.is-hidden, [hidden] { display: none !important; }
++.mono { font-family: "DM Mono", ui-monospace, SFMono-Regular, Menlo, monospace !important; font-size: 11.5px !important; letter-spacing: -.025em; }
++
++#app { min-height: 100vh; }
++.app-shell { display: flex; min-height: 100vh; overflow: clip; background: var(--bg); }
++.main-shell { display: flex; flex: 1 1 auto; min-width: 0; min-height: 100vh; flex-direction: column; }
++
++/* Primary workspace rail */
++.sidebar { position: relative; z-index: 4; display: flex; width: var(--sidebar-width); min-width: var(--sidebar-width); height: 100vh; min-height: 620px; flex-direction: column; padding: 0 12px 12px; border-right: 1px solid var(--line); background: #090a0f; transition: width .2s ease, min-width .2s ease, padding .2s ease; }
++.sidebar-brand-row { display: flex; height: var(--header-height); min-height: var(--header-height); align-items: center; justify-content: space-between; gap: 8px; border-bottom: 1px solid var(--line); }
++.brand-lockup, .gate-brand { display: flex; min-width: 0; align-items: center; gap: 10px; color: #e8edf5; font-size: 13px; font-weight: 650; letter-spacing: -.035em; white-space: nowrap; }
++.brand-mark { display: inline-flex; width: 31px; height: 31px; flex: 0 0 31px; align-items: center; justify-content: center; border: 1px solid rgb(56 189 248 / 18%); border-radius: 9px; background: linear-gradient(145deg, rgb(56 189 248 / 13%), rgb(56 189 248 / 3%)); color: var(--ice); }
++.brand-mark svg { width: 20px; height: 20px; }
++.brand-wordmark { overflow: hidden; text-overflow: ellipsis; }
++.sidebar-collapse { display: inline-flex; width: 26px; height: 26px; flex: 0 0 26px; align-items: center; justify-content: center; border: 1px solid transparent; border-radius: 7px; background: transparent; color: var(--muted); cursor: pointer; transition: color .16s ease, background .16s ease, transform .2s ease; }
++.sidebar-collapse:hover { background: var(--surface-active); color: var(--text); }
++.sidebar-nav { position: relative; display: flex; flex-direction: column; gap: 4px; padding-top: 22px; }
++.nav-active-highlight { position: absolute; z-index: 0; top: calc(22px + var(--active-index) * 39px); left: 0; width: 100%; height: 35px; border: 1px solid rgb(56 189 248 / 15%); border-radius: 8px; background: linear-gradient(90deg, rgb(56 189 248 / 11%), rgb(56 189 248 / 4%)); transition: top .22s cubic-bezier(.2,.75,.25,1); pointer-events: none; }
++.nav-item { position: relative; z-index: 1; display: flex; width: 100%; height: 35px; flex: 0 0 35px; align-items: center; gap: 11px; padding: 0 10px; border: 1px solid transparent; border-radius: 8px; background: transparent; color: #858d9d; text-align: left; cursor: pointer; transition: color .15s ease, background .15s ease; }
++.nav-item > svg { flex: 0 0 18px; }
++.nav-item:hover { color: #d8e0ec; }
++.nav-item.is-active { color: var(--ice-bright); font-weight: 550; }
++.nav-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
++.sidebar-bottom { margin-top: auto; }
++.sidebar-divider { height: 1px; margin: 8px 0 10px; background: var(--line); }
++.profile-card { display: flex; width: 100%; min-width: 0; height: 46px; align-items: center; gap: 9px; padding: 5px 6px; border: 1px solid transparent; border-radius: 9px; background: transparent; text-align: left; cursor: pointer; transition: background .15s ease, border-color .15s ease; }
++.profile-card:hover { border-color: var(--line); background: var(--surface-raised); }
++.profile-avatar { display: flex; width: 30px; height: 30px; flex: 0 0 30px; align-items: center; justify-content: center; border: 1px solid rgb(167 139 250 / 24%); border-radius: 9px; background: rgb(167 139 250 / 12%); color: #c4b5fd; font-size: 10px; font-weight: 700; }
++.profile-copy { display: flex; min-width: 0; flex: 1; flex-direction: column; gap: 3px; }
++.profile-name, .profile-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
++.profile-name { color: #dce3ee; font-size: 11px; font-weight: 550; }
++.profile-title { color: var(--muted); font-size: 10px; }
++.profile-action { display: inline-flex; color: var(--faint); }
++.sidebar-collapsed .sidebar { width: var(--sidebar-collapsed); min-width: var(--sidebar-collapsed); align-items: center; padding-right: 9px; padding-left: 9px; }
++.sidebar-collapsed .sidebar-brand-row { width: 100%; justify-content: center; }
++.sidebar-collapsed .brand-wordmark, .sidebar-collapsed .sidebar-collapse, .sidebar-collapsed .nav-label, .sidebar-collapsed .profile-copy, .sidebar-collapsed .profile-action { display: none; }
++.sidebar-collapsed .brand-lockup { justify-content: center; }
++.sidebar-collapsed .nav-active-highlight { left: 0; }
++.sidebar-collapsed .nav-item { justify-content: center; padding: 0; }
++.sidebar-collapsed .sidebar-bottom, .sidebar-collapsed .sidebar-nav { width: 100%; }
++.sidebar-collapsed .profile-card { justify-content: center; padding: 5px; }
++.sidebar-collapsed .sidebar-divider { margin-right: 0; margin-left: 0; }
++.sidebar-collapsed .sidebar-collapse { position: absolute; top: 14px; right: 4px; display: inline-flex; width: 18px; height: 25px; opacity: 0; }
++.sidebar-collapsed .sidebar-brand-row:hover .sidebar-collapse, .sidebar-collapsed .sidebar-collapse:focus-visible { opacity: 1; }
++.sidebar-collapsed .sidebar-collapse svg { transform: rotate(180deg); }
++
++/* Compact topbar and editable path */
++.topbar { position: relative; z-index: 5; display: flex; height: var(--header-height); min-height: var(--header-height); align-items: center; justify-content: space-between; gap: 18px; padding: 0 25px; border-bottom: 1px solid var(--line); background: rgb(9 10 15 / 94%); }
++.topbar-title { min-width: 0; }
++.topbar-title h1 { overflow: hidden; margin: 0; color: #e0e6f0; font-size: 13px; font-weight: 600; letter-spacing: -.025em; text-overflow: ellipsis; white-space: nowrap; }
++.topbar-actions { display: flex; min-width: 0; align-items: center; justify-content: flex-end; gap: 10px; }
++.project-control-wrap { position: relative; min-width: 0; }
++.project-pill { display: flex; max-width: clamp(180px, 28vw, 315px); min-width: 130px; height: 35px; align-items: center; gap: 9px; padding: 0 10px; border: 1px solid var(--line); border-radius: 8px; background: #0c0e14; color: #929aaa; text-align: left; cursor: pointer; transition: background .16s ease, color .16s ease, border-color .16s ease; }
++.project-pill:hover, .project-pill[aria-expanded="true"] { border-color: #343c4a; background: #10131b; color: #d7e0ed; }
++.project-pill > svg:first-child { flex: 0 0 17px; color: #8894a6; }
++.project-pill > svg:last-child { flex: 0 0 14px; color: #687283; }
++.project-pill-copy { display: flex; min-width: 0; flex: 1; flex-direction: column; gap: 2px; }
++.project-kicker { color: #737d8f; font-size: 8px; font-weight: 650; letter-spacing: .105em; }
++.project-pill-path { overflow: hidden; color: #c3cbd8; font-family: "DM Mono", ui-monospace, monospace; font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
++.project-popover { position: absolute; z-index: 12; top: calc(100% + 9px); right: 0; width: min(390px, calc(100vw - 32px)); padding: 14px; border: 1px solid #252b38; border-radius: 12px; background: #10131a; box-shadow: 0 20px 60px rgb(0 0 0 / 56%), 0 2px 6px rgb(0 0 0 / 28%); animation: pop-in .16s ease-out; }
++.project-edit-row { display: flex; align-items: center; gap: 7px; }
++.project-popover-footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 11px; }
++.ops-toggle { position: relative; display: inline-flex; height: 35px; align-items: center; gap: 8px; padding: 0 10px; border: 1px solid var(--line); border-radius: 8px; background: #0c0e14; color: #b4bdcc; font-size: 11px; font-weight: 500; cursor: pointer; transition: background .15s ease, border-color .15s ease, color .15s ease; }
++.ops-toggle:hover, .ops-toggle[aria-expanded="true"] { border-color: #334154; background: #101722; color: var(--ice-bright); }
++.ops-toggle > svg { color: var(--ice); }
++.unread-badge { display: inline-flex; min-width: 17px; height: 17px; align-items: center; justify-content: center; padding: 0 4px; border: 1px solid rgb(245 158 11 / 32%); border-radius: 99px; background: rgb(245 158 11 / 13%); color: #fbbf24; font-size: 9px; font-weight: 700; }
++.run-pill { display: inline-flex; min-width: 69px; height: 35px; align-items: center; justify-content: center; gap: 7px; padding: 0 12px; border: 1px solid rgb(56 189 248 / 38%); border-radius: 8px; background: linear-gradient(135deg, #1486b2, #157ca3); box-shadow: 0 2px 11px rgb(56 189 248 / 10%); color: #f1fbff; font-size: 11px; font-weight: 600; cursor: pointer; transition: filter .16s ease, box-shadow .16s ease, background .16s ease; }
++.run-pill:hover { filter: brightness(1.14); box-shadow: 0 3px 15px rgb(56 189 248 / 19%); }
++.run-pill.is-running { border-color: rgb(245 158 11 / 36%); background: linear-gradient(135deg, #ab7010, #915d0b); color: #fff8e9; }
++.run-pill.is-running:hover { box-shadow: 0 3px 15px rgb(245 158 11 / 14%); }
++
++/* Pages and surfaces */
++.content { min-height: 0; flex: 1 1 auto; overflow: auto; outline: none; scrollbar-gutter: stable; }
++.content-inner { width: min(100%, 1680px); margin: 0 auto; padding: 26px 27px 38px; animation: page-in .22s ease-out; }
++.page-heading { display: flex; min-height: 33px; align-items: center; justify-content: space-between; gap: 14px; margin-bottom: 19px; }
++.page-heading h2, .kanban-title-group h2 { margin: 0; color: #e6ebf3; font-size: 17px; font-weight: 600; letter-spacing: -.045em; }
++.page-heading-actions { display: flex; align-items: center; gap: 8px; }
++.button-primary, .button-secondary, .button-danger { display: inline-flex; min-height: 34px; align-items: center; justify-content: center; gap: 7px; padding: 0 11px; border: 1px solid transparent; border-radius: 7px; font-size: 11px; font-weight: 580; white-space: nowrap; cursor: pointer; transition: background .15s ease, border-color .15s ease, color .15s ease, transform .15s ease, box-shadow .15s ease; }
++.button-primary { border-color: rgb(56 189 248 / 35%); background: linear-gradient(135deg, #1287b5, #0e759d); box-shadow: 0 2px 8px rgb(56 189 248 / 8%); color: #f2fbff; }
++.button-primary:hover { border-color: rgb(101 206 249 / 56%); background: linear-gradient(135deg, #169bc9, #1284ad); box-shadow: 0 3px 12px rgb(56 189 248 / 15%); }
++.button-secondary { border-color: #292f3b; background: #11141b; color: #b3bdcb; }
++.button-secondary:hover { border-color: #394252; background: #171b24; color: #e1e7f0; }
++.button-danger { border-color: rgb(244 63 94 / 25%); background: rgb(244 63 94 / 8%); color: #fb7185; }
++.button-danger:hover { border-color: rgb(244 63 94 / 42%); background: rgb(244 63 94 / 14%); }
++.button-compact { min-height: 29px; padding: 0 9px; font-size: 10px; }
++.button-wide { width: 100%; min-height: 39px; margin-top: 3px; }
++.icon-button { display: inline-flex; width: 31px; height: 31px; flex: 0 0 31px; align-items: center; justify-content: center; border: 1px solid #272d39; border-radius: 7px; background: #12151d; color: #a7b0bf; cursor: pointer; transition: color .15s ease, background .15s ease, border-color .15s ease; }
++.icon-button:hover { border-color: #3a4555; background: #1a1f2a; color: var(--text); }
++.form-stack { display: flex; flex-direction: column; gap: 13px; }
++.field-label { display: block; margin-bottom: 6px; color: #9da6b5; font-size: 10px; font-weight: 550; letter-spacing: .005em; }
++.field-input, .field-select, .field-textarea, .prompt-editor { width: 100%; border: 1px solid #272d38; border-radius: 7px; outline: none; background: #0c0e14; color: #e0e6ef; transition: border-color .16s ease, box-shadow .16s ease, background .16s ease; }
++.field-input, .field-select { min-height: 36px; padding: 0 10px; }
++.field-select { appearance: none; padding-right: 33px; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%237d8796' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E"); background-repeat: no-repeat; background-position: right 10px center; cursor: pointer; }
++.field-select option { background: #10131a; color: var(--text); }
++.field-input::placeholder, .field-textarea::placeholder, .prompt-editor::placeholder { color: #586171; }
++.field-input:hover, .field-select:hover, .field-textarea:hover { border-color: #343c4a; }
++.field-input:focus, .field-select:focus, .field-textarea:focus, .prompt-editor:focus { border-color: rgb(56 189 248 / 55%); background-color: #0d1017; box-shadow: 0 0 0 3px rgb(56 189 248 / 8%); }
++.field-textarea { min-height: 83px; resize: vertical; padding: 9px 10px; line-height: 1.5; }
++.form-note { color: #778091; font-size: 10px; line-height: 1.5; }
++
++/* Four compact KPI cards with bottom-edge sparklines */
++.metric-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-bottom: 27px; }
++.metric-card { position: relative; min-width: 0; height: 127px; overflow: hidden; padding: 13px 14px 37px; border: 1px solid #1c202b; border-radius: 10px; background: linear-gradient(145deg, #0d1016, #0a0c11); }
++.metric-card::after { position: absolute; right: 13px; bottom: 0; left: 13px; height: 1px; background: linear-gradient(90deg, transparent, rgb(120 138 162 / 19%), transparent); content: ""; }
++.metric-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; color: #7c8697; font-size: 9px; font-weight: 650; letter-spacing: .1em; }
++.metric-icon { display: inline-flex; align-items: center; color: #748094; }
++.metric-value { margin-top: 9px; color: #e9edf4; font-size: 25px; font-weight: 570; letter-spacing: -.055em; line-height: 1; }
++.metric-spark { position: absolute; right: 0; bottom: 1px; left: 0; height: 36px; opacity: .94; }
++.sparkline-svg { display: block; width: 100%; height: 36px; overflow: visible; }
++
++/* Six-stage delivery pipeline */
++.kanban-section { margin-bottom: 28px; }
++.kanban-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
++.kanban-title-group { display: flex; align-items: center; gap: 9px; }
++.kanban-title-group h2 { font-size: 13px; letter-spacing: -.02em; }
++.total-count, .column-count { display: inline-flex; min-width: 19px; height: 19px; align-items: center; justify-content: center; padding: 0 5px; border: 1px solid #242936; border-radius: 6px; background: #10131a; color: #929bad; font-family: "DM Mono", ui-monospace, monospace; font-size: 9px; }
++.kanban-viewport { width: 100%; overflow-x: auto; padding: 1px 0 8px; scrollbar-width: thin; }
++.kanban-grid { display: grid; min-width: 1272px; grid-template-columns: repeat(6, minmax(194px, 1fr)); align-items: start; gap: 11px; }
++.kanban-column { min-width: 0; min-height: 248px; padding: 9px 8px 8px; border: 1px solid #1a1e28; border-radius: 10px; background: #0a0c11; }
++.column-header { display: flex; min-height: 25px; align-items: center; justify-content: space-between; gap: 8px; padding: 0 1px 9px; border-bottom: 1px solid #1b1f29; }
++.column-name { display: flex; min-width: 0; align-items: center; gap: 7px; }
++.column-name h3 { overflow: hidden; margin: 0; color: #c1c9d6; font-size: 11px; font-weight: 590; text-overflow: ellipsis; white-space: nowrap; }
++.column-menu-label { color: #626b7a; font-size: 8px; font-weight: 650; letter-spacing: .08em; }
++.stage-marker { width: 7px; height: 7px; flex: 0 0 7px; border: 1px solid currentColor; border-radius: 2px; background: currentColor; box-shadow: 0 0 7px color-mix(in srgb, currentColor, transparent 73%); }
++.stage-plan { color: var(--ice); }
++.stage-dev { color: var(--gold); }
++.stage-qa { color: var(--violet); }
++.stage-red-team { color: var(--rose); }
++.stage-blue-team { color: var(--mint); }
++.stage-shipped { color: #778397; }
++.column-count { min-width: 17px; height: 17px; border: 0; background: #151922; font-size: 9px; }
++.task-stack { display: flex; min-height: 188px; flex-direction: column; gap: 7px; padding-top: 8px; }
++.column-empty { display: grid; min-height: 88px; place-items: center; padding: 15px 7px; color: #515968; font-size: 10px; text-align: center; }
++.task-card { min-width: 0; padding: 9px 9px 7px; border: 1px solid #252a35; border-radius: 8px; background: #10131a; box-shadow: 0 2px 4px rgb(0 0 0 / 12%); transition: border-color .15s ease, background .15s ease, transform .15s ease; }
++.task-card:hover { transform: translateY(-1px); border-color: #353d4b; background: #12161e; }
++.task-card-top { display: flex; align-items: center; justify-content: space-between; gap: 7px; }
++.priority-pill, .task-status, .run-state-pill, .permission-pill, .severity-pill { display: inline-flex; min-height: 17px; align-items: center; justify-content: center; padding: 0 5px; border: 1px solid transparent; border-radius: 4px; font-size: 8px; font-weight: 700; letter-spacing: .045em; white-space: nowrap; }
++.priority-p0 { border-color: rgb(244 63 94 / 25%); background: rgb(244 63 94 / 11%); color: #fb7185; }
++.priority-p1 { border-color: rgb(245 158 11 / 24%); background: rgb(245 158 11 / 9%); color: #fbbf24; }
++.priority-p2 { border-color: rgb(56 189 248 / 19%); background: rgb(56 189 248 / 7%); color: #7dd3fc; }
++.priority-p3 { border-color: #303642; background: #171b23; color: #919aab; }
++.task-status { min-height: 16px; padding: 0 4px; font-size: 7px; letter-spacing: .035em; }
++.status-queued { border-color: #303642; background: #171a22; color: #9aa3b2; }
++.status-running { border-color: rgb(56 189 248 / 24%); background: rgb(56 189 248 / 9%); color: #7dd3fc; }
++.status-done { border-color: rgb(16 185 129 / 21%); background: rgb(16 185 129 / 8%); color: #6ee7b7; }
++.status-failed { border-color: rgb(244 63 94 / 25%); background: rgb(244 63 94 / 9%); color: #fb7185; }
++.task-card-title { display: -webkit-box; overflow: hidden; margin: 8px 0 0; color: #dce2eb; font-size: 10px; font-weight: 560; line-height: 1.48; overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 3; }
++.task-card-description { display: -webkit-box; overflow: hidden; margin: 5px 0 0; color: #727c8d; font-size: 9px; line-height: 1.45; overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
++.task-card-meta { display: flex; min-width: 0; align-items: center; gap: 6px; margin-top: 7px; }
++.agent-chip-select { max-width: 130px; min-height: 20px; overflow: hidden; padding: 0 17px 0 6px; border: 1px solid #252b36; border-radius: 5px; appearance: none; background-color: #12151c; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='10' viewBox='0 0 24 24' fill='none' stroke='%237d8796' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E"); background-repeat: no-repeat; background-position: right 4px center; color: #929bac; font-size: 8px; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
++.agent-chip-select option { background: #10131a; }
++.file-count { display: inline-flex; align-items: center; gap: 3px; color: #737d8e; font-family: "DM Mono", ui-monospace, monospace; font-size: 8px; }
++.task-card-footer { display: flex; min-height: 25px; align-items: end; justify-content: space-between; gap: 7px; margin-top: 5px; padding-top: 5px; border-top: 1px solid #1e222c; }
++.task-updated { color: #606a7b; font-size: 8px; }
++.task-card-actions { display: flex; align-items: center; gap: 4px; }
++.advance-button, .task-delete { display: inline-flex; width: 23px; height: 22px; align-items: center; justify-content: center; border: 1px solid #2b3340; border-radius: 5px; background: #161a23; color: #9ba7b8; cursor: pointer; transition: background .15s ease, border-color .15s ease, color .15s ease; }
++.advance-button:hover { border-color: rgb(56 189 248 / 38%); background: rgb(56 189 248 / 10%); color: var(--ice-bright); }
++.task-delete { width: 21px; border-color: transparent; background: transparent; color: #606978; }
++.task-delete:hover { border-color: rgb(244 63 94 / 22%); background: rgb(244 63 94 / 8%); color: #fb7185; }
++.task-quiet-action { display: inline-flex; align-items: center; gap: 4px; padding: 2px 3px; background: transparent; color: #fda4af; font-size: 9px; cursor: pointer; }
++.shipped-check { display: inline-flex; color: var(--mint); }
++
++/* Quiet analytic panels with intentionally empty zero states */
++.insight-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-bottom: 18px; }
++.surface-card { min-width: 0; border: 1px solid #1d222d; border-radius: 10px; background: linear-gradient(150deg, #0d1016, #0b0d12 76%); }
++.insight-card { min-height: 212px; padding: 13px 15px; }
++.card-heading { display: flex; min-height: 21px; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 11px; }
++.card-heading h2 { margin: 0; color: #d2d9e4; font-size: 11px; font-weight: 570; letter-spacing: -.01em; }
++.card-meta { color: #747e8f; font-size: 9px; white-space: nowrap; }
++.donut-layout { display: flex; min-height: 147px; align-items: center; justify-content: center; gap: clamp(12px, 5vw, 58px); }
++.donut-visual { display: flex; width: 154px; height: 154px; flex: 0 0 154px; align-items: center; justify-content: center; }
++.donut-svg { display: block; width: 154px; height: 154px; overflow: visible; }
++.chart-legend { display: flex; min-width: 115px; flex: 0 1 190px; flex-direction: column; gap: 11px; }
++.chart-legend-row, .legend-label { display: flex; align-items: center; }
++.chart-legend-row { justify-content: space-between; gap: 12px; }
++.legend-label { min-width: 0; gap: 7px; color: #8e98a8; font-size: 9px; }
++.legend-label i { width: 7px; height: 7px; flex: 0 0 7px; border-radius: 2px; background: var(--legend-color); }
++.legend-label span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
++.legend-value { color: #c4ccd8; font-family: "DM Mono", ui-monospace, monospace; font-size: 10px; }
++.chart-legend-empty { color: #737d8e; font-size: 10px; }
++
++/* Agent cards and role-access affordances */
++.agent-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
++.agent-card { padding: 13px; }
++.agent-card-header { display: flex; min-width: 0; align-items: center; gap: 9px; }
++.agent-avatar { display: inline-flex; width: 34px; height: 34px; flex: 0 0 34px; align-items: center; justify-content: center; border: 1px solid #2c3340; border-radius: 9px; background: #171a22; color: #a4adbc; }
++.agent-red { border-color: rgb(244 63 94 / 23%); background: rgb(244 63 94 / 8%); color: #fb7185; }
++.agent-blue { border-color: rgb(16 185 129 / 22%); background: rgb(16 185 129 / 8%); color: #6ee7b7; }
++.agent-identity { display: flex; min-width: 0; flex: 1; flex-direction: column; gap: 3px; }
++.agent-identity h3 { overflow: hidden; margin: 0; color: #e1e7f0; font-size: 12px; font-weight: 590; text-overflow: ellipsis; white-space: nowrap; }
++.agent-identity > span { overflow: hidden; color: #8b95a5; font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
++.permission-pill { min-height: 20px; padding: 0 6px; font-size: 8px; letter-spacing: .01em; }
++.permission-pill.can-write { border-color: rgb(245 158 11 / 23%); background: rgb(245 158 11 / 8%); color: #f6bd56; }
++.permission-pill.read-only { border-color: rgb(129 140 156 / 19%); background: rgb(129 140 156 / 7%); color: #9aa4b4; }
++.agent-info-row { display: flex; min-width: 0; align-items: center; gap: 7px; margin-top: 12px; padding: 8px 0; border-top: 1px solid #1d222d; border-bottom: 1px solid #1d222d; }
++.provider-tag { padding: 3px 6px; border: 1px solid #273141; border-radius: 4px; background: #121821; color: #9bd4ee; font-size: 8px; font-weight: 550; }
++.agent-model { overflow: hidden; min-width: 0; flex: 1; color: #7c8697; font-family: "DM Mono", ui-monospace, monospace; font-size: 8px; text-overflow: ellipsis; white-space: nowrap; }
++.agent-state { color: #697384; font-size: 8px; font-weight: 700; letter-spacing: .07em; }
++.agent-state.is-busy { color: #fbbf24; }
++.agent-card-actions { display: flex; align-items: center; gap: 6px; padding-top: 9px; }
++.agent-card-actions .button-secondary { min-height: 27px; font-size: 9px; }
++.action-spacer { flex: 1; }
++.button-icon-danger { display: inline-flex; width: 29px; height: 27px; align-items: center; justify-content: center; border: 1px solid transparent; border-radius: 6px; background: transparent; color: #6a7383; cursor: pointer; }
++.button-icon-danger:hover { border-color: rgb(244 63 94 / 22%); background: rgb(244 63 94 / 8%); color: #fb7185; }
++.prompt-details { margin-top: 10px; border-top: 1px solid #1d222d; }
++.prompt-details summary, .advanced-models summary { display: flex; align-items: center; justify-content: space-between; gap: 9px; padding: 9px 0 2px; color: #818b9b; font-size: 9px; cursor: pointer; list-style: none; }
++.prompt-details summary::-webkit-details-marker, .advanced-models summary::-webkit-details-marker { display: none; }
++.prompt-details[open] summary svg, .advanced-models[open] summary svg { transform: rotate(180deg); }
++.prompt-editor { min-height: 92px; margin-top: 7px; padding: 8px; resize: vertical; font-family: "DM Mono", ui-monospace, monospace; font-size: 9px; line-height: 1.5; }
++.prompt-footer { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 6px; }
++.empty-panel { display: flex; min-height: 290px; flex-direction: column; align-items: center; justify-content: center; padding: 30px 18px; border: 1px dashed #29303c; border-radius: 11px; background: #0a0c11; text-align: center; }
++.empty-icon { display: inline-flex; width: 43px; height: 43px; align-items: center; justify-content: center; border: 1px solid #283141; border-radius: 12px; background: #10151d; color: #8da0b6; }
++.empty-panel h3 { margin: 14px 0 5px; color: #d4dce8; font-size: 13px; font-weight: 560; }
++.empty-panel p { margin: 0 0 14px; color: #778192; font-size: 10px; }
++
++/* Telemetry, providers, runs, findings */
++.telemetry-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin: 0 0 13px; }
++.telemetry-stat { display: flex; min-height: 69px; flex-direction: column; justify-content: center; gap: 6px; padding: 9px 12px; border: 1px solid #1d222d; border-radius: 9px; background: #0c0e14; }
++.telemetry-stat > span { color: #818b9b; font-size: 9px; }
++.telemetry-stat strong { color: #e3e9f2; font-family: "DM Mono", ui-monospace, monospace; font-size: 16px; font-weight: 500; }
++.telemetry-chart-card, .provider-table-card, .runs-card, .findings-card, .team-agents-card { margin-bottom: 13px; padding: 13px 14px; }
++.telemetry-chart-card .card-heading, .provider-table-card .card-heading, .runs-card .card-heading, .findings-card .card-heading, .team-agents-card .card-heading { margin-bottom: 9px; }
++.telemetry-chart { height: 220px; overflow: hidden; }
++.line-chart-wrap { width: 100%; height: 220px; }
++.line-chart-svg { display: block; width: 100%; height: 220px; }
++.data-table { width: 100%; border-collapse: collapse; text-align: left; }
++.data-table th { padding: 8px 10px; border-bottom: 1px solid #242936; color: #687283; font-size: 8px; font-weight: 650; letter-spacing: .08em; text-transform: uppercase; white-space: nowrap; }
++.data-table td { max-width: 320px; padding: 9px 10px; border-bottom: 1px solid #1b2029; color: #a6afbd; font-size: 9px; vertical-align: middle; }
++.data-table tr:last-child td { border-bottom: 0; }
++.table-scroll { width: 100%; overflow: auto; }
++.provider-name-cell { color: #d1d8e3; font-weight: 550; }
++.http-code { color: #9aa4b4; }
++.http-code.is-error { color: #fb7185; }
++.quota-divider { padding: 0 3px; color: #596273; }
++.table-empty { display: flex; min-height: 100px; align-items: center; justify-content: center; padding: 18px; color: #727c8d; font-size: 10px; text-align: center; }
++.team-agent-list { display: flex; flex-wrap: wrap; gap: 7px; }
++.team-agent-chip { display: flex; min-width: 105px; flex-direction: column; gap: 3px; padding: 8px 10px; border: 1px solid #292e39; border-radius: 7px; background: #10131a; color: #c4ccd8; font-size: 10px; }
++.team-agent-chip small { color: #778192; font-size: 8px; }
++.finding-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: start; gap: 11px; padding: 12px 3px; border-bottom: 1px solid #20242e; }
++.finding-row:last-child { border-bottom: 0; }
++.severity-pill { min-height: 19px; padding: 0 6px; font-size: 8px; }
++.severity-critical, .severity-high { border-color: rgb(244 63 94 / 25%); background: rgb(244 63 94 / 9%); color: #fb7185; }
++.severity-medium { border-color: rgb(245 158 11 / 22%); background: rgb(245 158 11 / 8%); color: #fbbf24; }
++.severity-low, .severity-info { border-color: rgb(56 189 248 / 20%); background: rgb(56 189 248 / 8%); color: #7dd3fc; }
++.finding-content h3 { margin: 0 0 4px; color: #dce3ed; font-size: 10px; font-weight: 570; }
++.finding-content p { margin: 0; color: #8993a2; font-size: 9px; line-height: 1.5; }
++.finding-target { display: inline-block; margin-top: 6px; color: #626d7d; font-family: "DM Mono", ui-monospace, monospace; font-size: 8px; }
++.finding-row time { color: #6c7686; font-family: "DM Mono", ui-monospace, monospace; font-size: 8px; white-space: nowrap; }
++.run-state-pill { min-height: 19px; padding: 0 6px; }
++.run-task-cell { color: #dce3ed !important; }
++.run-summary { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
++
++/* Settings */
++.settings-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; gap: 12px; }
++.settings-card { padding: 14px; }
++.settings-card .card-heading { margin-bottom: 14px; }
++.settings-actions { display: flex; align-items: center; gap: 8px; margin-top: 3px; }
++.settings-save { align-self: flex-start; }
++.toggle-row { display: inline-flex; align-items: center; gap: 8px; color: #a5afbe; font-size: 10px; cursor: pointer; }
++.toggle-row input { width: 14px; height: 14px; margin: 0; accent-color: var(--ice); }
++.settings-storage { grid-column: 1 / -1; }
++.storage-row { display: flex; align-items: center; gap: 9px; color: #a6afbe; font-size: 10px; }
++.storage-icon { display: inline-flex; color: #9ba8bc; }
++.settings-storage .form-note { margin: 10px 0 0; }
++.form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
++
++/* Ops Manager overlay drawer */
++#drawer-layer { position: relative; z-index: 20; }
++.drawer-scrim { position: fixed; z-index: 20; inset: 0; visibility: hidden; background: rgb(3 5 9 / 57%); opacity: 0; backdrop-filter: blur(0); transition: opacity .22s ease, visibility .22s ease, backdrop-filter .22s ease; }
++.drawer-scrim.is-visible { visibility: visible; background: rgb(3 5 9 / 62%); opacity: 1; backdrop-filter: blur(2px); }
++.ops-drawer { position: fixed; z-index: 21; top: 0; right: 0; display: flex; width: 360px; max-width: min(360px, 100vw); height: 100dvh; flex-direction: column; border-left: 1px solid #272d39; background: #0c0e14; box-shadow: -20px 0 70px rgb(0 0 0 / 32%); transform: translateX(102%); transition: transform .24s cubic-bezier(.22,.72,.25,1); }
++.ops-drawer.is-open { transform: translateX(0); }
++.drawer-header { display: flex; height: 56px; min-height: 56px; align-items: center; justify-content: space-between; padding: 0 14px 0 16px; border-bottom: 1px solid var(--line); }
++.drawer-heading { display: flex; align-items: center; gap: 8px; color: var(--ice); }
++.drawer-heading h2 { margin: 0; color: #e1e7f0; font-size: 12px; font-weight: 580; }
++.drawer-tabs { display: flex; height: 39px; flex: 0 0 39px; gap: 16px; padding: 0 17px; border-bottom: 1px solid #1b2029; }
++.drawer-tab { position: relative; display: inline-flex; align-items: center; padding: 0 1px; background: transparent; color: #737d8e; font-size: 10px; cursor: pointer; }
++.drawer-tab::after { position: absolute; right: 0; bottom: -1px; left: 0; height: 2px; transform: scaleX(0); border-radius: 2px 2px 0 0; background: var(--ice); content: ""; transition: transform .16s ease; }
++.drawer-tab.is-active { color: #cbd5e3; }
++.drawer-tab.is-active::after { transform: scaleX(1); }
++.drawer-feed { display: flex; min-height: 0; flex: 1 1 auto; flex-direction: column; gap: 9px; overflow: auto; padding: 14px 12px; scrollbar-gutter: stable; }
++.drawer-empty { display: flex; min-height: 170px; flex: 1; flex-direction: column; align-items: center; justify-content: center; gap: 8px; color: #828c9c; text-align: center; }
++.drawer-empty .empty-icon { width: 38px; height: 38px; }
++.drawer-empty strong { color: #bfc8d5; font-size: 11px; font-weight: 550; }
++.drawer-empty > span:last-child { max-width: 215px; color: #707a8a; font-size: 9px; line-height: 1.5; }
++.chat-entry, .activity-entry { padding: 10px; border: 1px solid #222733; border-radius: 8px; background: #10131a; animation: page-in .18s ease-out; }
++.chat-entry.from-ceo { border-color: #29384a; background: #111720; }
++.chat-entry.from-system { border-style: dashed; background: #0e1016; }
++.chat-entry-head, .activity-entry-head { display: flex; align-items: center; gap: 7px; }
++.chat-entry-head > span:first-child, .activity-stream { color: #8f9bad; font-size: 8px; font-weight: 680; letter-spacing: .08em; }
++.chat-entry.from-ceo .chat-entry-head > span:first-child { color: #7dd3fc; }
++.chat-entry.from-ops .chat-entry-head > span:first-child { color: #c4b5fd; }
++.chat-entry-head time, .activity-entry-head time { margin-left: auto; color: #626c7b; font-family: "DM Mono", ui-monospace, monospace; font-size: 8px; }
++.priority-flag { padding: 2px 4px; border: 1px solid rgb(245 158 11 / 25%); border-radius: 3px; background: rgb(245 158 11 / 8%); color: #fbbf24; font-size: 7px !important; }
++.chat-entry p, .activity-entry p { margin: 7px 0 0; color: #bdc6d3; font-size: 10px; line-height: 1.6; overflow-wrap: anywhere; white-space: pre-wrap; }
++.activity-entry strong { display: block; margin-top: 8px; color: #c5cedb; font-size: 9px; font-weight: 550; }
++.activity-entry p { color: #919bab; font-size: 9px; }
++.drawer-composer { display: flex; flex: 0 0 auto; flex-direction: column; gap: 8px; padding: 11px 12px 13px; border-top: 1px solid #222733; background: #0d0f15; }
++.drawer-composer textarea { width: 100%; min-height: 72px; max-height: 170px; resize: vertical; padding: 9px 10px; border: 1px solid #292f3b; border-radius: 8px; outline: none; background: #090b10; color: #d9e0eb; font-size: 10px; line-height: 1.5; }
++.drawer-composer textarea::placeholder { color: #5e6878; }
++.drawer-composer textarea:focus { border-color: rgb(56 189 248 / 50%); box-shadow: 0 0 0 3px rgb(56 189 248 / 8%); }
++.composer-footer { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
++.priority-toggle { color: #929bad; font-size: 9px; }
++.priority-toggle input { accent-color: var(--gold); }
++.send-button { min-height: 29px; padding: 0 9px; font-size: 9px; }
++
++/* Setup, centered dialogs and small motion details */
++.gate { display: grid; min-height: 100vh; place-items: center; padding: 24px; background: radial-gradient(ellipse at 50% 43%, rgb(21 43 57 / 21%), transparent 52%), #07080c; }
++.gate-card { width: min(100%, 412px); padding: 28px; border: 1px solid #252b37; border-radius: 15px; background: linear-gradient(150deg, #10131a, #0b0d12); box-shadow: 0 26px 90px rgb(0 0 0 / 44%); animation: modal-in .36s cubic-bezier(.2,.75,.25,1); }
++.gate-brand { margin-bottom: 32px; font-size: 14px; }
++.eyebrow { display: block; color: #8994a4; font-size: 8px; font-weight: 700; letter-spacing: .14em; }
++.gate-title { margin: 9px 0 20px; color: #edf2f8; font-size: 23px; font-weight: 590; letter-spacing: -.055em; }
++.gate-card .form-stack { margin-top: 20px; }
++.modal-backdrop { position: fixed; z-index: 50; inset: 0; display: flex; align-items: center; justify-content: center; overflow: auto; padding: 22px; background: rgb(2 4 8 / 70%); backdrop-filter: blur(9px); animation: backdrop-in .2s ease-out; }
++.modal-dialog { width: min(100%, 486px); max-height: min(88vh, 780px); overflow: auto; border: 1px solid #2b3240; border-radius: 13px; background: linear-gradient(150deg, #11141b, #0b0d12); box-shadow: 0 30px 110px rgb(0 0 0 / 60%), 0 0 36px rgb(56 189 248 / 4%); animation: modal-in .23s cubic-bezier(.2,.75,.25,1); scrollbar-width: thin; }
++.agent-modal { width: min(100%, 526px); }
++.modal-header { position: sticky; z-index: 2; top: 0; display: flex; height: 53px; align-items: center; justify-content: space-between; padding: 0 15px 0 18px; border-bottom: 1px solid #222733; background: rgb(16 19 26 / 94%); backdrop-filter: blur(10px); }
++.modal-header h2 { margin: 0; color: #e2e8f1; font-size: 13px; font-weight: 590; }
++.modal-body { padding: 17px 18px; }
++.modal-footer { position: sticky; bottom: 0; display: flex; min-height: 56px; align-items: center; justify-content: flex-end; gap: 7px; padding: 10px 15px; border-top: 1px solid #222733; background: rgb(13 15 21 / 94%); backdrop-filter: blur(10px); }
++.modal-footer .wizard-back { margin-right: auto; }
++.reset-copy > p { margin: 0 0 7px; color: #dce3ed; font-size: 11px; }
++.reset-copy > span { color: #828c9b; font-size: 10px; line-height: 1.5; }
++.reset-confirm-field { margin-top: 17px; }
++.wizard-steps { display: flex; align-items: center; gap: 8px; margin: 0 0 21px; }
++.wizard-step { display: flex; align-items: center; gap: 6px; color: #737d8d; white-space: nowrap; }
++.wizard-step > span { display: inline-flex; width: 22px; height: 22px; align-items: center; justify-content: center; border: 1px solid #2a303b; border-radius: 6px; background: #11141a; color: #7c8696; font-family: "DM Mono", ui-monospace, monospace; font-size: 8px; }
++.wizard-step > b { font-size: 9px; font-weight: 520; }
++.wizard-step.is-active { color: #e0e7f1; }
++.wizard-step.is-active > span { border-color: rgb(56 189 248 / 47%); background: rgb(56 189 248 / 10%); color: #7dd3fc; }
++.wizard-step.is-complete > span { border-color: rgb(16 185 129 / 30%); background: rgb(16 185 129 / 9%); color: #6ee7b7; }
++.wizard-step.is-complete > span::after { content: "✓"; }
++.wizard-step.is-complete > span { font-size: 0; }
++.wizard-step.is-complete > span::after { font-size: 10px; }
++.wizard-connector { height: 1px; flex: 1; background: #282e39; }
++.wizard-panel { min-height: 173px; }
++.wizard-panel-title { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 15px; }
++.role-note { display: flex; align-items: flex-start; gap: 8px; padding: 10px; border: 1px solid #232936; border-radius: 7px; background: #0d1016; color: #858f9f; font-size: 9px; line-height: 1.5; }
++.role-note-icon { display: inline-flex; flex: 0 0 16px; color: #91a4ba; }
++.provider-detection { color: #91a0b2; font-size: 9px; }
++.model-status { display: flex; min-height: 34px; align-items: center; padding: 7px 9px; border: 1px solid #242a35; border-radius: 6px; background: #0c0f15; color: #808a9a; font-size: 9px; line-height: 1.45; }
++.advanced-models { margin-top: 2px; padding-top: 5px; border-top: 1px solid #222733; }
++.advanced-models summary { padding: 7px 0; }
++.advanced-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; padding: 4px 0 2px; }
++.advanced-fields .field-select:disabled { color: #606a79; opacity: .8; }
++
++/* Small corner notifications */
++.toast-root { position: fixed; z-index: 80; right: 17px; bottom: 17px; display: flex; width: min(360px, calc(100vw - 34px)); flex-direction: column; align-items: flex-end; gap: 7px; pointer-events: none; }
++.toast { max-width: 100%; padding: 10px 13px; border: 1px solid #2c3a49; border-radius: 8px; background: #111822; box-shadow: 0 8px 28px rgb(0 0 0 / 35%); color: #dce9f5; font-size: 10px; line-height: 1.45; animation: toast-in .2s ease-out; }
++.toast.is-error { border-color: rgb(244 63 94 / 32%); background: #1b1118; color: #fda4af; }
++
++@keyframes page-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
++@keyframes pop-in { from { opacity: 0; transform: translateY(-3px) scale(.99); } to { opacity: 1; transform: translateY(0) scale(1); } }
++@keyframes modal-in { from { opacity: 0; transform: translateY(9px) scale(.985); } to { opacity: 1; transform: translateY(0) scale(1); } }
++@keyframes backdrop-in { from { opacity: 0; } to { opacity: 1; } }
++@keyframes toast-in { from { opacity: 0; transform: translateY(5px); } to { opacity: 1; transform: translateY(0); } }
++
++@media (max-width: 1120px) {
++  .content-inner { padding-right: 19px; padding-left: 19px; }
++  .topbar { padding-right: 18px; padding-left: 18px; }
++  .kanban-grid { min-width: 1194px; grid-template-columns: repeat(6, minmax(182px, 1fr)); gap: 9px; }
++  .agent-grid { grid-template-columns: 1fr; }
++  .insight-grid { gap: 9px; }
++}
++@media (max-width: 820px) {
++  :root { --sidebar-width: 68px; }
++  .sidebar { width: var(--sidebar-width); min-width: var(--sidebar-width); align-items: center; padding-right: 9px; padding-left: 9px; }
++  .sidebar-brand-row { width: 100%; justify-content: center; }
++  .brand-wordmark, .sidebar-collapse, .nav-label, .profile-copy, .profile-action { display: none; }
++  .brand-lockup { justify-content: center; }
++  .nav-item { justify-content: center; padding: 0; }
++  .sidebar-bottom, .sidebar-nav { width: 100%; }
++  .profile-card { justify-content: center; padding: 5px; }
++  .sidebar-divider { margin-right: 0; margin-left: 0; }
++  .sidebar-collapse { position: absolute; top: 14px; right: 4px; display: inline-flex; width: 18px; height: 25px; opacity: 0; }
++  .sidebar-brand-row:hover .sidebar-collapse, .sidebar-collapse:focus-visible { opacity: 1; }
++  .sidebar-collapse svg { transform: rotate(180deg); }
++  .sidebar-collapsed .sidebar { width: 68px; min-width: 68px; }
++  .sidebar-collapsed .sidebar-collapse { display: inline-flex; }
++  .sidebar-collapsed .sidebar-collapse svg { transform: none; }
++  .sidebar-collapsed .sidebar-brand-row:hover .sidebar-collapse, .sidebar-collapsed .sidebar-collapse:focus-visible { opacity: 1; }
++  .sidebar-collapsed .sidebar-collapse { opacity: 1; position: static; width: 22px; }
++  .sidebar-collapsed .sidebar-brand-row { justify-content: space-between; }
++  .sidebar-collapsed .brand-lockup { justify-content: flex-start; }
++  .sidebar-collapsed .brand-wordmark { display: none; }
++  .metric-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
++  .insight-grid { grid-template-columns: 1fr; }
++  .telemetry-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
++  .settings-grid { grid-template-columns: 1fr; }
++  .settings-storage { grid-column: auto; }
++}
++@media (max-width: 560px) {
++  html, body { min-width: 320px; }
++  :root { --header-height: 54px; }
++  .sidebar { width: 58px; min-width: 58px; padding-right: 6px; padding-left: 6px; }
++  .sidebar-collapsed .sidebar { width: 58px; min-width: 58px; }
++  .sidebar-collapse { display: none !important; }
++  .sidebar-collapsed .sidebar-collapse { display: none !important; }
++  .brand-mark { width: 29px; height: 29px; flex-basis: 29px; }
++  .topbar { gap: 8px; padding-right: 9px; padding-left: 11px; }
++  .topbar-title h1 { font-size: 12px; }
++  .topbar-actions { gap: 6px; }
++  .project-pill { min-width: 34px; width: 36px; justify-content: center; padding: 0; }
++  .project-pill-copy, .project-pill > svg:last-child { display: none; }
++  .project-pill > svg:first-child { width: 18px; height: 18px; }
++  .ops-toggle { width: 35px; justify-content: center; padding: 0; }
++  .ops-toggle-label { display: none; }
++  .unread-badge { position: absolute; top: -5px; right: -5px; min-width: 15px; height: 15px; font-size: 8px; }
++  .run-pill { min-width: 62px; height: 33px; padding: 0 8px; }
++  .content-inner { padding: 20px 12px 30px; }
++  .page-heading { margin-bottom: 15px; }
++  .page-heading h2 { font-size: 16px; }
++  .metric-grid { gap: 8px; margin-bottom: 20px; }
++  .metric-card { height: 112px; padding: 11px 10px 34px; }
++  .metric-head { font-size: 8px; }
++  .metric-value { font-size: 22px; }
++  .kanban-grid { min-width: 1140px; grid-template-columns: repeat(6, minmax(174px, 1fr)); }
++  .kanban-heading { margin-bottom: 9px; }
++  .kanban-title-group h2 { font-size: 12px; }
++  .insight-card { padding-right: 10px; padding-left: 10px; }
++  .donut-layout { justify-content: space-around; gap: 6px; }
++  .donut-visual, .donut-svg { width: 132px; height: 132px; }
++  .donut-visual { flex-basis: 132px; }
++  .donut-svg { transform: scale(.86); }
++  .chart-legend { min-width: 98px; gap: 9px; }
++  .legend-label { font-size: 8px; }
++  .telemetry-chart-card, .provider-table-card, .runs-card, .findings-card, .team-agents-card { padding-right: 9px; padding-left: 9px; }
++  .data-table td { padding: 8px 7px; }
++  .finding-row { grid-template-columns: auto minmax(0, 1fr); }
++  .finding-row time { grid-column: 2; }
++  .ops-drawer { width: min(360px, calc(100vw - 22px)); }
++  .modal-backdrop { align-items: center; padding: 12px; }
++  .modal-dialog { max-height: 92vh; }
++  .modal-body { padding: 14px; }
++  .modal-footer { padding: 9px 12px; }
++  .wizard-steps { gap: 5px; }
++  .wizard-step { gap: 4px; }
++  .wizard-step > b { font-size: 8px; }
++}
++@media (prefers-reduced-motion: reduce) {
++  *, *::before, *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
++}
+diff --git a/ui/app.js b/ui/app.js
+index 6644d5c..e55e189 100644
+--- a/ui/app.js
++++ b/ui/app.js
+@@ -6,19 +6,26 @@
+   const listen = bridge?.event?.listen?.bind(bridge.event);
+   const $ = (selector, root = document) => root.querySelector(selector);
+   const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selector));
+-  const escapeHtml = (value) => String(value ?? "").replace(/[&<>"']/g, (character) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[character]);
++  const escapeHtml = (value) => String(value ?? "").replace(/[&<>"']/g, (character) => ({
++    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
++  })[character]);
++
+   const state = {
+     snapshot: null,
+     view: "board",
+-    drawerCollapsed: false,
++    sidebarCollapsed: false,
++    drawerOpen: false,
+     drawerTab: "chat",
+-    priorityInterrupt: false,
++    unread: 0,
++    busy: false,
++    modal: null,
++    projectEditorOpen: false,
++    agentWizardStep: 0,
+     modelRequestTimer: null,
+     modelRequestSequence: 0,
+     modelCatalog: null,
+     currentSuggestedName: "",
+     keyProviderManuallySelected: false,
+-    busy: false,
+   };
+ 
+   const roles = [
+@@ -32,305 +39,448 @@
+     "QA Visual": "Pixel", "Red Recon": "Scout", "Red Injection": "Payload", "Red Logic": "Cipher",
+     "Blue WAF": "Bulwark", "Blue Honeypot": "Decoy", "Blue Forensics": "Trace", "Senior Dev": "Apex",
+   };
+-  const navItems = [
++  const writeRoles = new Set(["Frontend Dev", "Backend Dev", "Systems Dev", "Blue WAF", "Senior Dev"]);
++  const navigation = [
+     ["board", "Board", "grid"], ["tasks", "Tasks", "tasks"], ["agents", "Agents", "agents"],
+     ["telemetry", "Telemetry", "pulse"], ["red", "Red Team", "sword"], ["blue", "Blue Team", "shield"],
+     ["runs", "Runs", "clock"], ["settings", "Settings", "settings"],
+   ];
+-  const stageOptions = [["plan", "Plan"], ["dev", "Dev"], ["qa", "QA"], ["red-team", "Red"], ["blue-team", "Blue"], ["shipped", "Shipped"]];
++  const stages = [
++    ["plan", "Plan", "plan"], ["dev", "Dev", "dev"], ["qa", "QA", "qa"],
++    ["red-team", "Red", "red-team"], ["blue-team", "Blue", "blue-team"], ["shipped", "Shipped", "shipped"],
++  ];
++  const pageTitles = {
++    board: "CEO Board", tasks: "Tasks", agents: "Agents", telemetry: "Telemetry",
++    red: "Red Team", blue: "Blue Team", runs: "Runs", settings: "Settings",
++  };
+ 
+   const iconPaths = {
+-    brand: '<path d="M5 19 12 4l7 15M8.1 12.3h7.8M9.8 16.1h4.4"/><circle cx="18.3" cy="6.5" r="1.4"/>',
+-    grid: '<rect x="3.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.5"/>',
+-    tasks: '<path d="m5 7 1.7 1.7L9.5 6M12 7h7M5 14l1.7 1.7L9.5 13M12 14h7M5 20h14"/>',
+-    agents: '<circle cx="9" cy="8" r="3"/><path d="M3.5 19.5a5.5 5.5 0 0 1 11 0M16 5.5a3 3 0 0 1 0 5.8M17 14a4 4 0 0 1 3.5 4"/>',
+-    pulse: '<path d="M3 12h4l2.2-6 4.1 12 2.2-6H21"/>',
+-    sword: '<path d="m5 19 4.2-4.2M8.8 12.7 17 4.5l2.5-.5-.5 2.5-8.2 8.2M5 15l4 4M4 20l2-2"/><path d="m14 7 3 3"/>',
+-    shield: '<path d="M12 3 19 6v5.2c0 4.5-3 7.7-7 9.8-4-2.1-7-5.3-7-9.8V6l7-3Z"/><path d="m9 12 2 2 4-4"/>',
+-    clock: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7v5l3.5 2"/>',
+-    settings: '<circle cx="12" cy="12" r="3"/><path d="m19.4 15 .1.1 1.2 2.1-2 2-2.2-1.1a7.7 7.7 0 0 1-1.8.7L14 21h-4l-.7-2.2a7.7 7.7 0 0 1-1.8-.7L5.3 19l-2-2 1.2-2.1a7.7 7.7 0 0 1-.5-1.9L2 12l2-3 2.2.3a7.7 7.7 0 0 1 1.5-1.1L8 6h4l.6 2.2a7.7 7.7 0 0 1 1.8.7l2.2-1 2 2-1.1 2.2c.3.6.5 1.2.6 1.9Z" transform="translate(1 0) scale(.9)"/>',
+-    folder: '<path d="M3.5 7.5h6l2 2H20a1.5 1.5 0 0 1 1.5 1.5v7a1.5 1.5 0 0 1-1.5 1.5H4a1.5 1.5 0 0 1-1.5-1.5v-9A1.5 1.5 0 0 1 4 7.5Z"/><path d="M2.8 11h18"/>',
++    brand: '<path d="M4.5 19 12 4l7.5 15M8.1 12h7.8M9.7 16h4.6"/><path d="m17.1 6.7 1.1 1.1 1.9-1.9"/>',
++    grid: '<rect x="3.5" y="3.5" width="7" height="7" rx="1.6"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.6"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.6"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.6"/>',
++    tasks: '<path d="m4.5 7.5 1.8 1.8 3-3M12.5 8h7M4.5 15l1.8 1.8 3-3M12.5 15.5h7"/>',
++    agents: '<circle cx="9" cy="8" r="3"/><path d="M3.5 19.5a5.5 5.5 0 0 1 11 0M16.2 5.2a3 3 0 0 1 0 5.7M17 14.3a4.2 4.2 0 0 1 3.5 4.1"/>',
++    user: '<circle cx="12" cy="8" r="3.4"/><path d="M4.5 20a7.5 7.5 0 0 1 15 0"/>',
++    pulse: '<path d="M3 12h4l2.1-6 4.1 12 2.1-6H21"/>',
++    sword: '<path d="m5 19 4.4-4.4M8.8 12.8l8.4-8.4 2.4-.4-.4 2.4-8.4 8.4M5 15l4 4M4 20l2-2"/><path d="m14.2 7.4 2.4 2.4"/>',
++    shield: '<path d="M12 3 19 6v5.1c0 4.4-2.9 7.6-7 9.9-4.1-2.3-7-5.5-7-9.9V6l7-3Z"/><path d="m9 12 2 2 4-4"/>',
++    clock: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7v5l3.3 2"/>',
++    settings: '<circle cx="12" cy="12" r="3"/><path d="m19.4 15 .1.1 1.1 2-2 2-2.1-1.1a7.7 7.7 0 0 1-1.8.7L14 21h-4l-.7-2.3a7.8 7.8 0 0 1-1.8-.7L5.4 19l-2-2 1.1-2.1a7.8 7.8 0 0 1-.6-1.9L2 12l1.9-3.1 2.3.3a7.8 7.8 0 0 1 1.6-1L8.4 6h4l.7 2.2a7.7 7.7 0 0 1 1.7.7l2.2-1 2 2-1.1 2.1c.3.6.5 1.2.6 1.9Z" transform="translate(1 0) scale(.9)"/>',
++    folder: '<path d="M3.5 7.5h6l2 2H20a1.5 1.5 0 0 1 1.5 1.5v6.5A1.5 1.5 0 0 1 20 19H4a1.5 1.5 0 0 1-1.5-1.5V9A1.5 1.5 0 0 1 4 7.5Z"/><path d="M2.8 11h18"/>',
+     play: '<path d="m8 5 11 7-11 7V5Z" fill="currentColor" stroke="none"/>',
+     pause: '<path d="M8 5h3v14H8zM15 5h3v14h-3z" fill="currentColor" stroke="none"/>',
+-    chat: '<path d="M20 11.5a7.5 7.5 0 0 1-8 7.5 8.7 8.7 0 0 1-3.6-.8L4 20l1.2-3.5A7.2 7.2 0 0 1 4 12c0-4.1 3.6-7.5 8-7.5s8 2.9 8 7Z"/><path d="M8 12h.01M12 12h.01M16 12h.01" stroke-width="2.5"/>',
++    chat: '<path d="M20 11.4a7.4 7.4 0 0 1-8 7.6 8.7 8.7 0 0 1-3.6-.8L4 20l1.2-3.5A7.2 7.2 0 0 1 4 12c0-4.1 3.6-7.5 8-7.5s8 2.8 8 6.9Z"/><path d="M8 12h.01M12 12h.01M16 12h.01" stroke-width="2.5"/>',
+     plus: '<path d="M12 5v14M5 12h14"/>',
+     close: '<path d="m6 6 12 12M18 6 6 18"/>',
+     chevron: '<path d="m9 18 6-6-6-6"/>',
++    chevronDown: '<path d="m6 9 6 6 6-6"/>',
++    chevronLeft: '<path d="m15 18-6-6 6-6"/>',
++    arrowRight: '<path d="M4 12h15M13 6l6 6-6 6"/>',
+     send: '<path d="m21 3-7.2 18-3.5-7.3L3 10.2 21 3Z"/><path d="M10.3 13.7 15 9"/>',
+     check: '<path d="m5 12 4 4L19 6"/>',
+     bolt: '<path d="m13 2-9 12h7l-1 8 10-13h-7l.5-7Z"/>',
+     trash: '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>',
+-    edit: '<path d="m4 16.5-.8 4.3 4.3-.8L19 8.5 15.5 5 4 16.5Z"/><path d="m13.5 7 3.5 3.5"/>',
+     test: '<path d="M5 4h14M7 4v5l5 4 5-4V4M12 13v7M8 20h8"/>',
+     alert: '<path d="m12 3 9 16H3l9-16Z"/><path d="M12 9v4M12 16h.01"/>',
+-    shieldCheck: '<path d="M12 3 19 6v5.2c0 4.5-3 7.7-7 9.8-4-2.1-7-5.3-7-9.8V6l7-3Z"/><path d="m9 12 2 2 4-4"/>',
++    lock: '<rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 1 1 8 0v3M12 14v3"/>',
++    edit: '<path d="m4 16.5-.8 4.3 4.3-.8L19 8.5 15.5 5 4 16.5Z"/><path d="m13.5 7 3.5 3.5"/>',
+     spark: '<path d="m12 3 1.7 5.3L19 10l-5.3 1.7L12 17l-1.7-5.3L5 10l5.3-1.7L12 3ZM19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8L19 16Z"/>',
+-    arrow: '<path d="M5 12h14M13 6l6 6-6 6"/>',
+-    clockArrow: '<path d="M12 7v5l3 2M20 12a8 8 0 1 1-2.3-5.6M20 4v5h-5"/>',
+-    user: '<circle cx="12" cy="8" r="3.5"/><path d="M4.5 20a7.5 7.5 0 0 1 15 0"/>',
+     database: '<ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v7c0 1.7 3.6 3 8 3s8-1.3 8-3V5M4 12v7c0 1.7 3.6 3 8 3s8-1.3 8-3v-7"/>',
+     search: '<circle cx="10.8" cy="10.8" r="6.8"/><path d="m16 16 4.5 4.5"/>',
++    filter: '<path d="M4 6h16M7 12h10m-7 6h4"/>',
++    key: '<circle cx="8" cy="15" r="4"/><path d="m11 12 8-8 2 2-2 2 2 2-2 2-2-2-3 3"/>',
+   };
+ 
+-  function icon(name, size = 17) {
++  function icon(name, size = 18) {
+     return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${iconPaths[name] || iconPaths.spark}</svg>`;
+   }
+ 
+-  function toast(message, error = false) {
++  function call(command, args = {}) {
++    if (!invoke) return Promise.reject(new Error("Open Ascension Dreams in its native desktop window to use local IPC."));
++    return invoke(command, args).catch((error) => {
++      throw new Error(typeof error === "string" ? error : error?.message || String(error));
++    });
++  }
++
++  function toast(message, isError = false) {
+     const root = $("#toast-root");
+-    const item = document.createElement("div");
+-    item.className = `toast${error ? " error" : ""}`;
+-    item.textContent = String(message);
+-    root.appendChild(item);
+-    window.setTimeout(() => item.remove(), 4200);
++    const node = document.createElement("div");
++    node.className = `toast${isError ? " is-error" : ""}`;
++    node.textContent = String(message);
++    root.appendChild(node);
++    window.setTimeout(() => node.remove(), 3900);
+   }
+ 
+-  async function call(command, args = {}) {
+-    if (!invoke) throw new Error("Open Ascension Dreams in its native desktop window to use local IPC.");
+-    try {
+-      return await invoke(command, args);
+-    } catch (error) {
+-      throw new Error(typeof error === "string" ? error : error?.message || String(error));
++  function capturePreservedInputs() {
++    const values = new Map();
++    $$('[data-preserve]').forEach((element) => {
++      values.set(element.dataset.preserve, {
++        value: element.value,
++        checked: element.type === "checkbox" ? element.checked : undefined,
++      });
++    });
++    return values;
++  }
++
++  function restorePreservedInputs(values) {
++    for (const [key, saved] of values) {
++      const element = $$('[data-preserve]').find((candidate) => candidate.dataset.preserve === key);
++      if (!element) continue;
++      if (saved.checked !== undefined) element.checked = saved.checked;
++      else if (element.value !== saved.value) element.value = saved.value;
+     }
+   }
+ 
+-  async function refreshSnapshot() {
+-    state.snapshot = await call("get_snapshot");
++  function applySnapshot(snapshot, fromEvent = false) {
++    if (fromEvent && state.snapshot && !state.drawerOpen) {
++      const known = new Set((state.snapshot.chat || []).map((message) => message.id));
++      state.unread += (snapshot.chat || []).filter((message) => !known.has(message.id) && ["ops", "system"].includes(message.role)).length;
++    }
++    state.snapshot = snapshot;
+     renderApp();
+-    return state.snapshot;
++  }
++
++  async function refreshSnapshot() {
++    const snapshot = await call("get_snapshot");
++    applySnapshot(snapshot, false);
++    return snapshot;
+   }
+ 
+   function renderApp() {
+     if (!state.snapshot) return;
+-    const account = state.snapshot.user;
+-    if (!account) {
+-      $("#workspace").classList.add("hidden");
+-      $("#gate").classList.remove("hidden");
++    const preserved = capturePreservedInputs();
++    const workspace = $("#workspace");
++    const gate = $("#gate");
++    if (!state.snapshot.user) {
++      workspace.classList.add("is-hidden");
++      gate.classList.remove("is-hidden");
+       renderGate();
++      restorePreservedInputs(preserved);
+       return;
+     }
+-    $("#gate").classList.add("hidden");
+-    $("#workspace").classList.remove("hidden");
++
++    gate.classList.add("is-hidden");
++    workspace.classList.remove("is-hidden");
++    workspace.classList.toggle("sidebar-collapsed", state.sidebarCollapsed);
++    renderSidebar();
+     renderTopbar();
+-    renderRail();
+     renderView();
+     renderDrawer();
++    restorePreservedInputs(preserved);
++  }
++
++  function initials(name) {
++    const parts = String(name || "Ascension").trim().split(/\s+/).filter(Boolean);
++    return parts.slice(0, 2).map((part) => part[0]).join("").toUpperCase() || "A";
+   }
+ 
+   function renderGate() {
+-    $("#gate").innerHTML = `<div class="gate-card">
+-      <div class="gate-brand"><span class="brand-mark">${icon("brand", 19)}</span><span>Ascension Dreams</span></div>
+-      <h1 class="gate-title">Create your profile</h1>
+-      <form id="gate-form" class="gate-form">
+-        <label><span class="field-label">Username</span><input class="field-input" name="username" maxlength="80" autocomplete="name" placeholder="Your name" required></label>
+-        <label><span class="field-label">Optional PIN</span><input class="field-input" name="pin" type="password" minlength="4" maxlength="128" autocomplete="new-password" placeholder="Leave blank for no PIN"></label>
+-        <button class="button-primary" type="submit">Open workspace ${icon("arrow", 15)}</button>
++    $("#gate").innerHTML = `<div class="gate-card" role="dialog" aria-labelledby="gate-title">
++      <div class="gate-brand"><span class="brand-mark">${icon("brand", 20)}</span><span>Ascension Dreams</span></div>
++      <div class="eyebrow">ACCOUNT SETUP</div>
++      <h1 id="gate-title" class="gate-title">Welcome to your workspace</h1>
++      <form id="gate-form" class="form-stack">
++        <label><span class="field-label">Username</span><input class="field-input" name="username" maxlength="80" autocomplete="name" placeholder="Your name" required data-preserve="gate-username"></label>
++        <label><span class="field-label">Optional PIN</span><input class="field-input" name="pin" type="password" minlength="4" maxlength="128" autocomplete="new-password" placeholder="Leave blank for no PIN" data-preserve="gate-pin"></label>
++        <button class="button-primary button-wide" type="submit">Create profile ${icon("arrowRight", 16)}</button>
+       </form>
+     </div>`;
+   }
+ 
++  function renderSidebar() {
++    const account = state.snapshot.user;
++    const activeIndex = Math.max(0, navigation.findIndex(([view]) => view === state.view));
++    $("#sidebar").innerHTML = `<div class="sidebar-brand-row">
++        <div class="brand-lockup"><span class="brand-mark">${icon("brand", 20)}</span><span class="brand-wordmark">Ascension Dreams</span></div>
++        <button class="sidebar-collapse" type="button" data-action="toggle-sidebar" aria-label="${state.sidebarCollapsed ? "Expand" : "Collapse"} sidebar" title="${state.sidebarCollapsed ? "Expand" : "Collapse"} sidebar">${icon("chevronLeft", 16)}</button>
++      </div>
++      <nav class="sidebar-nav" aria-label="Workspace views" style="--active-index:${activeIndex}">
++        <span class="nav-active-highlight" aria-hidden="true"></span>
++        ${navigation.map(([view, label, glyph]) => `<button class="nav-item${state.view === view ? " is-active" : ""}" type="button" data-view="${view}" title="${label}" aria-current="${state.view === view ? "page" : "false"}">${icon(glyph, 18)}<span class="nav-label">${label}</span></button>`).join("")}
++      </nav>
++      <div class="sidebar-bottom">
++        <div class="sidebar-divider"></div>
++        <button class="profile-card" type="button" data-view="settings" title="${escapeHtml(`${account.username} · ${account.title || "Founder"}`)}">
++          <span class="profile-avatar">${escapeHtml(initials(account.username))}</span>
++          <span class="profile-copy"><span class="profile-name">${escapeHtml(account.username)}</span><span class="profile-title">${escapeHtml(account.title || "Founder")}</span></span>
++          <span class="profile-action">${icon("chevron", 15)}</span>
++        </button>
++      </div>`;
++  }
++
+   function renderTopbar() {
+     const snapshot = state.snapshot;
+-    const user = snapshot.user;
+-    const running = snapshot.is_running;
+-    $("#topbar").innerHTML = `<div class="brand"><span class="brand-mark">${icon("brand", 19)}</span><span>Ascension Dreams</span></div>
+-      <div class="project-control" title="${escapeHtml(snapshot.project_path || "Select a project directory")}">
+-        ${icon("folder", 16)}<span class="project-path">${escapeHtml(snapshot.project_path || "Choose project folder")}</span>
+-        <button class="project-select" type="button" data-action="choose-project" aria-label="Select project folder">${icon("chevron", 15)}</button>
+-      </div>
+-      <div class="top-spacer"></div>
+-      <button class="user-pill" type="button" data-view="settings" title="Profile settings"><span class="user-avatar">${escapeHtml((user.username || "A").trim().slice(0, 1).toUpperCase())}</span><span class="user-name">${escapeHtml(user.username)}</span></button>
+-      <button class="icon-button" type="button" data-action="toggle-drawer" aria-label="Toggle Ops Manager drawer">${icon("chat", 16)}</button>
+-      <button class="run-button${running ? " is-running" : ""}" type="button" data-action="toggle-run">${icon(running ? "pause" : "play", 15)}${running ? "Pause" : "Run"}</button>`;
++    const title = pageTitles[state.view] || "CEO Board";
++    const path = snapshot.project_path || "Choose project folder";
++    const projectEditor = state.projectEditorOpen ? `<form id="project-inline-form" class="project-popover">
++        <label class="field-label" for="project-inline-path">Project directory</label>
++        <div class="project-edit-row">
++          <input id="project-inline-path" class="field-input mono" name="path" value="${escapeHtml(snapshot.project_path)}" required data-preserve="project-inline-path">
++          <button class="icon-button" type="button" data-action="choose-project" aria-label="Browse for project folder" title="Browse">${icon("folder", 16)}</button>
++        </div>
++        <div class="project-popover-footer"><span class="form-note">Local project root</span><button class="button-primary button-compact" type="submit">Save path</button></div>
++      </form>` : "";
++    $("#topbar").innerHTML = `<div class="topbar-title"><h1>${escapeHtml(title)}</h1></div>
++      <div class="topbar-actions">
++        <div class="project-control-wrap">
++          <button class="project-pill" type="button" data-action="toggle-project-editor" aria-expanded="${state.projectEditorOpen}">
++            ${icon("folder", 17)}<span class="project-pill-copy"><span class="project-kicker">PROJECT PATH</span><span class="project-pill-path" title="${escapeHtml(path)}">${escapeHtml(path)}</span></span>${icon("chevronDown", 14)}
++          </button>
++          ${projectEditor}
++        </div>
++        <button class="ops-toggle" type="button" data-action="toggle-drawer" aria-label="Open Ops Manager" aria-expanded="${state.drawerOpen}">
++          ${icon("chat", 17)}<span class="ops-toggle-label">Ops Manager</span>${state.unread ? `<span class="unread-badge">${state.unread > 9 ? "9+" : state.unread}</span>` : ""}
++        </button>
++        <button class="run-pill${snapshot.is_running ? " is-running" : ""}" type="button" data-action="toggle-run" aria-pressed="${snapshot.is_running}">
++          ${icon(snapshot.is_running ? "pause" : "play", 15)}<span>${snapshot.is_running ? "Pause" : "Run"}</span>
++        </button>
++      </div>`;
+   }
+ 
+-  function renderRail() {
+-    $("#rail").innerHTML = `${navItems.map(([view, label, glyph], index) => `${index === 3 || index === 7 ? '<div class="rail-divider"></div>' : ""}<button class="rail-button${state.view === view ? " active" : ""}" type="button" data-view="${view}" aria-label="${label}" title="${label}">${icon(glyph, 19)}</button>`).join("")}
+-      <div class="rail-bottom"><button class="rail-button${state.drawerCollapsed ? " active" : ""}" type="button" data-action="toggle-drawer" aria-label="Ops Manager" title="Ops Manager">${icon("chat", 19)}</button></div>`;
++  function pageHeading(title, action = "") {
++    return `<div class="page-heading"><h2>${escapeHtml(title)}</h2><div class="page-heading-actions">${action}</div></div>`;
+   }
+ 
+-  function pageHeader(title, action = "") {
+-    return `<div class="page-header"><h1 class="page-title">${escapeHtml(title)}</h1><div class="page-actions">${action}</div></div>`;
++  function metricTile(label, value, series, color, ariaLabel) {
++    return `<article class="metric-card">
++      <div class="metric-head"><span>${escapeHtml(label)}</span><span class="metric-icon">${icon(label === "AVG LATENCY" ? "pulse" : label === "BUSY AGENTS" ? "agents" : label === "SHIPPED" ? "check" : "tasks", 16)}</span></div>
++      <div class="metric-value">${escapeHtml(value)}</div>
++      <div class="metric-spark">${window.AscensionCharts.sparkline(series, { color, label: ariaLabel })}</div>
++    </article>`;
+   }
+ 
+-  function card(title, body, extraClass = "") {
+-    return `<section class="card ${extraClass}"><div class="card-title-row"><h2 class="card-title">${escapeHtml(title)}</h2></div>${body}</section>`;
++  function countSeries(entries, timestampField, filter = () => true, bins = 12) {
++    const result = Array(bins).fill(0);
++    const now = Date.now();
++    const start = now - 60 * 60 * 1000;
++    for (const entry of entries || []) {
++      if (!filter(entry)) continue;
++      const timestamp = new Date(entry[timestampField]).getTime();
++      if (!Number.isFinite(timestamp) || timestamp < start || timestamp > now) continue;
++      const index = Math.min(bins - 1, Math.floor((timestamp - start) / (60 * 60 * 1000) * bins));
++      result[index] += 1;
++    }
++    return result;
+   }
+ 
+-  function metricCard(label, value, glyph, foot = "") {
+-    return `<article class="card kpi-card"><div class="kpi-label"><span class="kpi-icon">${icon(glyph, 14)}</span>${escapeHtml(label)}</div><div class="kpi-value">${escapeHtml(value)}</div>${foot ? `<div class="kpi-foot">${escapeHtml(foot)}</div>` : ""}</article>`;
++  function telemetryFor(snapshot, metric, windowMs = 60 * 60 * 1000) {
++    const now = Date.now();
++    const cutoff = now - windowMs;
++    return (snapshot.telemetry || []).filter((point) => {
++      const time = new Date(point.sampled_at).getTime();
++      return point.metric === metric && point.value !== null && point.value !== undefined
++        && Number.isFinite(Number(point.value)) && Number.isFinite(time) && time >= cutoff && time <= now;
++    }).sort((left, right) => new Date(left.sampled_at) - new Date(right.sampled_at));
+   }
+ 
+-  function stageLabel(stage) {
+-    return ({ "red-team": "Red", "blue-team": "Blue", "dev": "Dev", "qa": "QA", "plan": "Plan", "shipped": "Shipped" })[stage] || stage || "Plan";
++  function renderBoard() {
++    const snapshot = state.snapshot;
++    const tasks = snapshot.tasks || [];
++    const agents = snapshot.agents || [];
++    const latency = telemetryFor(snapshot, "latency");
++    const queuedTasks = tasks.filter((task) => task.status === "queued");
++    const busyAgents = agents.filter((agent) => agent.state === "busy");
++    const shippedTasks = tasks.filter((task) => task.status === "done");
++    const average = latency.length ? latency.reduce((total, point) => total + Number(point.value), 0) / latency.length : 0;
++    const action = `<button class="button-primary" type="button" data-action="new-task">${icon("plus", 15)}<span>Task</span></button>`;
++    const stageColors = ["#38BDF8", "#F59E0B", "#A78BFA", "#F43F5E", "#10B981", "#64748B"];
++    const stageData = stages.map(([key, label], index) => ({
++      label,
++      value: tasks.filter((task) => task.stage === key).length,
++      color: stageColors[index],
++    }));
++    const redCount = (snapshot.threats || []).filter((threat) => String(threat.source).toLowerCase().startsWith("red")).length;
++    const blueCount = (snapshot.threats || []).filter((threat) => String(threat.source).toLowerCase().startsWith("blue")).length;
++    const securityData = [
++      { label: "Red findings", value: redCount, color: "#F43F5E" },
++      { label: "Blue findings", value: blueCount, color: "#10B981" },
++    ];
++    return `<div class="content-inner">
++      ${pageHeading("CEO Board", action)}
++      <section class="metric-grid" aria-label="Workspace metrics">
++        ${metricTile("QUEUED WORK", String(queuedTasks.length), countSeries(queuedTasks, "created_at"), "#38BDF8", "Queued tasks created over the last hour")}
++        ${metricTile("BUSY AGENTS", String(busyAgents.length), countSeries(snapshot.runs || [], "started_at"), "#A78BFA", "Runs started over the last hour")}
++        ${metricTile("SHIPPED", String(shippedTasks.length), countSeries(shippedTasks, "updated_at"), "#10B981", "Tasks shipped over the last hour")}
++        ${metricTile("AVG LATENCY", latency.length ? `${Math.round(average)} ms` : "0 ms", latency.map((point) => Number(point.value)), "#F59E0B", "Provider latency over the last hour")}
++      </section>
++      <section class="kanban-section">
++        <div class="kanban-heading"><div class="kanban-title-group"><h2>Delivery pipeline</h2><span class="total-count">${tasks.length}</span></div><button class="button-secondary button-compact" type="button" data-action="new-task">${icon("plus", 14)}<span>New task</span></button></div>
++        ${renderKanban(tasks)}
++      </section>
++      <article class="surface-card telemetry-chart-card board-telemetry-card"><div class="card-heading"><h2>Provider latency</h2><span class="card-meta">Last 60 minutes · milliseconds</span></div><div class="telemetry-chart">${window.AscensionCharts.lineChart(latency, { label: "Provider latency during the last 60 minutes", unit: "ms" })}</div></article>
++      <section class="insight-grid" aria-label="Workspace analytics">
++        <article class="surface-card insight-card"><div class="card-heading"><h2>Stage distribution</h2><span class="card-meta">${tasks.length} tasks</span></div>${window.AscensionCharts.donutChart(stageData, { label: "Tasks by pipeline stage" })}</article>
++        <article class="surface-card insight-card"><div class="card-heading"><h2>Security posture</h2><span class="card-meta">${redCount + blueCount} findings</span></div>${window.AscensionCharts.donutChart(securityData, { label: "Red and Blue findings" })}</article>
++      </section>
++    </div>`;
+   }
+ 
+-  function stageClass(stage) {
+-    return ({ "plan": "purple", "dev": "blue", "qa": "amber", "red-team": "red", "blue-team": "green", "shipped": "green" })[stage] || "";
++  function renderKanban(tasks) {
++    const agents = state.snapshot.agents || [];
++    return `<div class="kanban-viewport"><div class="kanban-grid">${stages.map(([key, label]) => {
++      const columnTasks = tasks.filter((task) => task.stage === key);
++      return `<section class="kanban-column" aria-label="${label} stage">
++        <header class="column-header"><div class="column-name"><span class="stage-marker stage-${key}"></span><h3>${label}</h3><span class="column-count">${columnTasks.length}</span></div><span class="column-menu-label">${key === "shipped" ? "DONE" : "STAGE"}</span></header>
++        <div class="task-stack">${columnTasks.length ? columnTasks.map((task) => renderTaskCard(task, agents)).join("") : `<div class="column-empty">No work in ${label.toLowerCase()}</div>`}</div>
++      </section>`;
++    }).join("")}</div></div>`;
+   }
+ 
+-  function statusClass(status) {
+-    return ({ queued: "amber", in_progress: "blue", running: "blue", done: "green", failed: "red", interrupted: "red" })[status] || "";
++  function priorityClass(priority) {
++    return ({ P0: "priority-p0", P1: "priority-p1", P2: "priority-p2", P3: "priority-p3" })[priority] || "priority-p2";
+   }
+ 
+-  function formatDate(value) {
+-    if (!value) return "—";
+-    const date = new Date(value);
+-    if (Number.isNaN(date.getTime())) return String(value);
+-    return date.toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
++  function statusClass(status) {
++    return ({ queued: "status-queued", in_progress: "status-running", done: "status-done", failed: "status-failed" })[status] || "status-queued";
+   }
+ 
+-  function valueFor(snapshot, metric) {
+-    const now = Date.now();
+-    const cutoff = now - 60 * 60 * 1000;
+-    return (snapshot.telemetry || []).filter((point) => {
+-      const sampledAt = new Date(point.sampled_at).getTime();
+-      return point.metric === metric && point.value !== null && point.value !== undefined && Number.isFinite(Number(point.value)) && Number.isFinite(sampledAt) && sampledAt >= cutoff && sampledAt <= now;
+-    }).sort((a, b) => new Date(a.sampled_at) - new Date(b.sampled_at));
++  function statusLabel(status) {
++    return ({ queued: "Queued", in_progress: "Running", done: "Done", failed: "Failed", interrupted: "Interrupted" })[status] || "Queued";
+   }
+ 
+-  function runActivity(snapshot) {
+-    const bins = Array(18).fill(0);
+-    const now = Date.now();
+-    for (const run of snapshot.runs || []) {
+-      const timestamp = new Date(run.started_at).getTime();
+-      const elapsed = now - timestamp;
+-      if (!Number.isFinite(timestamp) || elapsed < 0 || elapsed > 60 * 60 * 1000) continue;
+-      const index = Math.min(bins.length - 1, Math.floor((60 * 60 * 1000 - elapsed) / (60 * 60 * 1000) * bins.length));
+-      bins[index] += 1;
+-    }
+-    return bins.map((value, index) => ({ sampled_at: index, value }));
+-  }
+-
+-  function renderTaskRows(tasks, compact = false) {
+-    if (!tasks.length) return `<div class="empty-state"><div><strong>No tasks yet</strong>Create work and let the stage-matched agents pick it up.</div></div>`;
+-    const rows = tasks.slice(0, compact ? 6 : 200).map((task) => `<tr>
+-      <td class="task-title-cell">${escapeHtml(task.title)}${task.description ? `<div class="form-note">${escapeHtml(task.description.slice(0, 110))}${task.description.length > 110 ? "…" : ""}</div>` : ""}</td>
+-      <td><select class="stage-select" data-task-stage="${escapeHtml(task.id)}" aria-label="Stage for ${escapeHtml(task.title)}">${stageOptions.map(([value, label]) => `<option value="${value}"${task.stage === value ? " selected" : ""}>${label}</option>`).join("")}</select></td>
+-      <td><select class="stage-select" data-task-assignee="${escapeHtml(task.id)}" aria-label="Assignee for ${escapeHtml(task.title)}"><option value="">Auto assign</option>${(state.snapshot.agents || []).map((agent) => `<option value="${escapeHtml(agent.id)}"${task.assignee_id === agent.id ? " selected" : ""}>${escapeHtml(agent.name)}</option>`).join("")}</select></td>
+-      <td><span class="badge ${statusClass(task.status)}">${escapeHtml((task.status || "queued").replaceAll("_", " ").toUpperCase())}</span></td>
+-      <td><span class="badge">${escapeHtml(task.priority || "P2")}</span></td>
+-      ${compact ? "" : `<td class="mono">${escapeHtml((task.allowed_files || []).length.toString())} paths</td>`}
+-      <td><div class="form-row">${task.status === "failed" ? `<button type="button" class="icon-button" data-action="retry-task" data-id="${escapeHtml(task.id)}" aria-label="Retry task" title="Retry">${icon("clockArrow", 15)}</button>` : ""}<button type="button" class="icon-button" data-action="delete-task" data-id="${escapeHtml(task.id)}" aria-label="Delete task" title="Remove">${icon("trash", 15)}</button></div></td>
+-    </tr>`).join("");
+-    return `<div class="data-table-wrap"><table class="data-table"><thead><tr><th>Work item</th><th>Stage</th><th>Assignee</th><th>Status</th><th>Priority</th>${compact ? "" : "<th>Allowlist</th>"}<th></th></tr></thead><tbody>${rows}</tbody></table></div>`;
++  function stageLabel(stage) {
++    return stages.find(([key]) => key === stage)?.[1] || "pipeline";
+   }
+ 
+-  function renderBoard() {
+-    const snapshot = state.snapshot;
+-    const tasks = snapshot.tasks || [];
+-    const agents = snapshot.agents || [];
+-    const completed = tasks.filter((task) => task.status === "done").length;
+-    const queued = tasks.filter((task) => task.status === "queued").length;
+-    const busy = agents.filter((agent) => agent.state === "busy").length;
+-    const latency = valueFor(snapshot, "latency");
+-    const average = latency.length ? latency.reduce((sum, point) => sum + Number(point.value || 0), 0) / latency.length : 0;
+-    const averageLabel = latency.length ? `${Math.round(average)} ms` : "0 ms";
+-    const stageColors = ["#A78BFA", "#38BDF8", "#F59E0B", "#F43F5E", "#10B981", "#94A3B8"];
+-    const stageData = stageOptions.map(([stage, label], index) => ({ label, value: tasks.filter((task) => task.stage === stage).length, color: stageColors[index] }));
+-    const teamData = [
+-      { label: "Development", value: agents.filter((agent) => agent.team === "development").length, color: "#38BDF8" },
+-      { label: "Operations", value: agents.filter((agent) => ["operations", "product", "architecture", "security"].includes(agent.team)).length, color: "#A78BFA" },
+-      { label: "Quality", value: agents.filter((agent) => agent.team === "qa").length, color: "#F59E0B" },
+-      { label: "Red", value: agents.filter((agent) => agent.team === "red").length, color: "#F43F5E" },
+-      { label: "Blue", value: agents.filter((agent) => agent.team === "blue").length, color: "#10B981" },
+-    ];
+-    const threatData = [
+-      { label: "Red findings", value: (snapshot.threats || []).filter((threat) => threat.source.toLowerCase().startsWith("red")).length, color: "#F43F5E" },
+-      { label: "Blue findings", value: (snapshot.threats || []).filter((threat) => threat.source.toLowerCase().startsWith("blue")).length, color: "#10B981" },
+-    ];
+-    const action = `<button class="button-primary" type="button" data-action="new-task">${icon("plus", 15)}New task</button>`;
+-    const latencyChart = window.AscensionCharts.lineChart(latency, { label: "Provider latency over the last hour", unit: "ms" });
+-    const activityChart = window.AscensionCharts.lineChart(runActivity(snapshot), { label: "Run activity over the last hour", unit: "runs" });
+-    const chatList = (snapshot.chat || []).filter((message) => ["ops", "system"].includes(message.role)).slice(-3).reverse();
+-    return `<div class="content-inner">${pageHeader("Command Center", action)}
+-      <div class="kpi-grid">${metricCard("Agents", String(agents.length), "agents", busy ? `${busy} executing a task` : agents.length ? "Ready for assignment" : "Add a role preset to begin")}${metricCard("Queued work", String(queued), "tasks", "Stage-matched routing")}${metricCard("Completed", String(completed), "check", "Shipped tasks")}${metricCard("Avg latency", averageLabel, "pulse", `${latency.length} provider samples`)}</div>
+-      <div class="dashboard-grid">
+-        ${card("Provider latency", `<div class="chart-container">${latencyChart}</div>`, "chart-card")}
+-        ${card("Run activity", `<div class="chart-container">${activityChart}</div>`, "chart-card")}
+-      </div>
+-      <div class="dashboard-grid three">
+-        ${card("Task stage breakdown", window.AscensionCharts.donutChart(stageData, { label: "Tasks by stage" }))}
+-        ${card("Agent allocation", window.AscensionCharts.donutChart(teamData, { label: "Agents by team" }))}
+-        ${card("Red / Blue posture", window.AscensionCharts.donutChart(threatData, { label: "Red and Blue findings" }))}
++  function renderTaskCard(task, agents) {
++    const currentIndex = stages.findIndex(([stage]) => stage === task.stage);
++    const nextStage = stages[currentIndex + 1];
++    const isInProgress = task.status === "in_progress";
++    const agentOptions = agents.map((agent) => `<option value="${escapeHtml(agent.id)}"${task.assignee_id === agent.id ? " selected" : ""}>${escapeHtml(agent.name)}</option>`).join("");
++    const nextAction = nextStage ? `<button class="advance-button" type="button" data-action="advance-task" data-id="${escapeHtml(task.id)}" data-next-stage="${nextStage[0]}" aria-label="Advance ${escapeHtml(task.title)} to ${nextStage[1]}" title="Advance to ${nextStage[1]}"${isInProgress ? " disabled" : ""}>${icon("arrowRight", 15)}</button>` : `<span class="shipped-check">${icon("check", 15)}</span>`;
++    return `<article class="task-card">
++      <div class="task-card-top"><span class="priority-pill ${priorityClass(task.priority)}">${escapeHtml(task.priority || "P2")}</span><span class="task-status ${statusClass(task.status)}">${escapeHtml(statusLabel(task.status))}</span></div>
++      <h4 class="task-card-title">${escapeHtml(task.title)}</h4>
++      ${task.description ? `<p class="task-card-description">${escapeHtml(task.description)}</p>` : ""}
++      <div class="task-card-meta">
++        <select class="agent-chip-select" data-task-assignee="${escapeHtml(task.id)}" aria-label="Assignee for ${escapeHtml(task.title)}" title="Assign to agent"${isInProgress ? " disabled" : ""}>
++          <option value="">${task.assignee ? escapeHtml(task.assignee) : "Auto assign"}</option>${agentOptions}
++        </select>
++        ${(task.allowed_files || []).length ? `<span class="file-count">${icon("folder", 13)}${task.allowed_files.length}</span>` : ""}
+       </div>
+-      <div class="dashboard-grid">
+-        ${card("Priority queue", renderTaskRows(tasks.filter((task) => task.status !== "done").slice(0, 7), true))}
+-        ${card("Ops feed", chatList.length ? `<div>${chatList.map((entry) => `<div class="chat-message ${entry.role === "system" ? "system" : ""}"><div class="chat-role">${escapeHtml(entry.role)}</div>${escapeHtml(entry.message)}</div>`).join("")}</div>` : `<div class="empty-state"><div><strong>Ops feed is clear</strong>Action notes and replies appear here.</div></div>`)}
++      <div class="task-card-footer">
++        ${task.status === "failed" ? `<button class="task-quiet-action" type="button" data-action="retry-task" data-id="${escapeHtml(task.id)}" title="Retry task">${icon("clock", 14)}<span>Retry</span></button>` : `<span class="task-updated">${escapeHtml(formatRelative(task.updated_at))}</span>`}
++        <div class="task-card-actions">${nextAction}<button class="task-delete" type="button" data-action="delete-task" data-id="${escapeHtml(task.id)}" aria-label="Delete ${escapeHtml(task.title)}" title="Delete task">${icon("trash", 14)}</button></div>
+       </div>
+-    </div>`;
++    </article>`;
++  }
++
++  function formatRelative(value) {
++    const time = new Date(value).getTime();
++    if (!Number.isFinite(time)) return "Just added";
++    const minutes = Math.max(0, Math.floor((Date.now() - time) / 60000));
++    if (minutes < 1) return "Just now";
++    if (minutes < 60) return `${minutes}m ago`;
++    const hours = Math.floor(minutes / 60);
++    if (hours < 24) return `${hours}h ago`;
++    return `${Math.floor(hours / 24)}d ago`;
+   }
+ 
+   function renderTasks() {
+     const tasks = state.snapshot.tasks || [];
+-    const action = `<button class="button-primary" type="button" data-action="new-task">${icon("plus", 15)}New task</button>`;
+-    return `<div class="content-inner">${pageHeader("Tasks", action)}${card("Work queue", renderTaskRows(tasks))}</div>`;
++    const action = `<button class="button-primary" type="button" data-action="new-task">${icon("plus", 15)}<span>New task</span></button>`;
++    return `<div class="content-inner">${pageHeading("Tasks", action)}<section class="kanban-section kanban-full">${renderKanban(tasks)}</section></div>`;
+   }
+ 
+   function renderAgents() {
+     const agents = state.snapshot.agents || [];
+-    const action = `<button class="button-primary" type="button" data-action="new-agent">${icon("plus", 15)}Add agent</button>`;
+-    const body = agents.length ? `<div class="agent-grid">${agents.map((agent) => `<article class="card agent-card">
+-      <div class="agent-header"><div class="agent-identity"><span class="agent-mark">${icon(agent.team === "red" ? "sword" : agent.team === "blue" ? "shield" : "agents", 18)}</span><div class="agent-identity-copy"><div class="agent-name">${escapeHtml(agent.name)}</div><div class="agent-role">${escapeHtml(agent.role)}</div></div></div><span class="badge ${agent.team === "red" ? "red" : agent.team === "blue" ? "green" : "blue"}">${escapeHtml(agent.team || "agent")}</span></div>
+-      <div class="agent-meta"><span class="badge">${escapeHtml(agent.provider || "Provider not set")}</span><span class="agent-model">${escapeHtml(agent.model || "Model not set")}</span></div>
+-      <div class="agent-actions"><button class="button-secondary" type="button" data-action="test-agent" data-id="${escapeHtml(agent.id)}">${icon("test", 14)}Test Agent</button><span class="spacer"></span><button class="button-danger" type="button" data-action="remove-agent" data-id="${escapeHtml(agent.id)}">${icon("trash", 14)}Remove</button></div>
+-      <details><summary class="button-quiet">System prompt</summary><textarea class="prompt-editor" data-agent-prompt="${escapeHtml(agent.id)}">${escapeHtml(agent.prompt || "")}</textarea><div class="form-row" style="justify-content:flex-end;margin-top:7px"><button class="button-secondary" type="button" data-action="save-prompt" data-id="${escapeHtml(agent.id)}">Save prompt</button></div></details>
+-    </article>`).join("")}</div>` : `<div class="empty-state"><div><strong>No agents configured</strong>Add a role preset and provider key to start.</div></div>`;
+-    return `<div class="content-inner">${pageHeader("Agents", action)}${body}</div>`;
++    const action = `<button class="button-primary" type="button" data-action="new-agent">${icon("plus", 15)}<span>Add agent</span></button>`;
++    const body = agents.length ? `<div class="agent-grid">${agents.map((agent) => `<article class="surface-card agent-card">
++      <div class="agent-card-header"><div class="agent-avatar agent-${agent.team === "red" ? "red" : agent.team === "blue" ? "blue" : "neutral"}">${icon(agent.team === "red" ? "sword" : agent.team === "blue" ? "shield" : "agents", 18)}</div><div class="agent-identity"><h3>${escapeHtml(agent.name)}</h3><span>${escapeHtml(agent.role)}</span></div><span class="permission-pill${agent.can_write ? " can-write" : " read-only"}">${agent.can_write ? "Write access" : "Read only"}</span></div>
++      <div class="agent-info-row"><span class="provider-tag">${escapeHtml(agent.provider || "Provider")}</span><span class="agent-model" title="${escapeHtml(agent.model)}">${escapeHtml(agent.model || "Default model")}</span><span class="agent-state ${agent.state === "busy" ? "is-busy" : ""}">${escapeHtml(agent.state === "busy" ? "BUSY" : "READY")}</span></div>
++      <div class="agent-card-actions"><button class="button-secondary" type="button" data-action="test-agent" data-id="${escapeHtml(agent.id)}">${icon("test", 14)}<span>Test Agent</span></button><span class="action-spacer"></span><button class="button-icon-danger" type="button" data-action="remove-agent" data-id="${escapeHtml(agent.id)}" aria-label="Remove ${escapeHtml(agent.name)}" title="Remove agent">${icon("trash", 15)}</button></div>
++      <details class="prompt-details"><summary>System prompt ${icon("chevronDown", 13)}</summary><textarea class="prompt-editor" data-agent-prompt="${escapeHtml(agent.id)}" aria-label="System prompt for ${escapeHtml(agent.name)}">${escapeHtml(agent.prompt || "")}</textarea><div class="prompt-footer"><span class="form-note">Role specialization</span><button class="button-secondary button-compact" type="button" data-action="save-prompt" data-id="${escapeHtml(agent.id)}">Save prompt</button></div></details>
++    </article>`).join("")}</div>` : `<div class="empty-panel"><div class="empty-icon">${icon("agents", 22)}</div><h3>No agents configured</h3><p>Add a role preset and provider key to start.</p><button class="button-primary" type="button" data-action="new-agent">${icon("plus", 15)}<span>Add agent</span></button></div>`;
++    return `<div class="content-inner">${pageHeading("Agents", action)}${body}</div>`;
+   }
+ 
+   function renderTelemetry() {
+     const snapshot = state.snapshot;
+-    const latency = valueFor(snapshot, "latency");
+-    const errors = valueFor(snapshot, "http_error");
+-    const requestSamples = snapshot.telemetry || [];
+-    const providerRows = (snapshot.provider_states || []).map((provider) => `<tr><td class="task-title-cell">${escapeHtml(provider.provider)}</td><td class="mono">${escapeHtml(provider.model)}</td><td>${provider.last_status ? `<span class="badge ${provider.last_status < 400 ? "green" : "red"}">${escapeHtml(provider.last_status)}</span>` : "—"}</td><td class="mono">${provider.requests_remaining ?? "—"} / ${provider.requests_limit ?? "—"}</td><td class="mono">${provider.tokens_remaining ?? "—"} / ${provider.tokens_limit ?? "—"}</td><td class="mono">${provider.cooldown_until > Date.now() / 1000 ? formatDate(new Date(provider.cooldown_until * 1000).toISOString()) : "Ready"}</td></tr>`).join("");
+-    return `<div class="content-inner">${pageHeader("Telemetry")}
+-      <div class="metrics-row"><div class="metric-tile"><div class="value">${latency.length}</div><div class="label">Latency samples</div></div><div class="metric-tile"><div class="value">${errors.length}</div><div class="label">HTTP errors</div></div><div class="metric-tile"><div class="value">${requestSamples.length}</div><div class="label">Recorded events</div></div></div>
+-      <div class="dashboard-grid">${card("Provider latency", `<div class="chart-container">${window.AscensionCharts.lineChart(latency, { label: "Provider response latency", unit: "ms" })}</div>`, "chart-card")}${card("HTTP error activity", `<div class="chart-container">${window.AscensionCharts.lineChart(errors, { label: "HTTP errors", unit: "events" })}</div>`, "chart-card")}</div>
+-      ${card("Provider quota and cooldowns", providerRows ? `<div class="data-table-wrap"><table class="data-table"><thead><tr><th>Provider</th><th>Model</th><th>HTTP</th><th>Requests</th><th>Tokens</th><th>Cooldown</th></tr></thead><tbody>${providerRows}</tbody></table></div>` : `<div class="empty-state"><div><strong>No provider telemetry</strong>Real requests add latency, status, and quota samples.</div></div>`)}
++    const latency = telemetryFor(snapshot, "latency");
++    const errors = telemetryFor(snapshot, "http_error");
++    const inputTokens = (snapshot.telemetry || []).filter((point) => point.metric === "input_tokens" && point.value !== null).reduce((sum, point) => sum + Number(point.value || 0), 0);
++    const outputTokens = (snapshot.telemetry || []).filter((point) => point.metric === "output_tokens" && point.value !== null).reduce((sum, point) => sum + Number(point.value || 0), 0);
++    const providerRows = (snapshot.provider_states || []).map((provider) => `<tr>
++      <td><span class="provider-name-cell">${escapeHtml(provider.provider)}</span></td><td class="mono">${escapeHtml(provider.model)}</td>
++      <td>${provider.last_status === null ? "—" : `<span class="http-code${provider.last_status >= 400 || provider.last_status === 0 ? " is-error" : ""}">${escapeHtml(provider.last_status || "NET")}</span>`}</td>
++      <td class="mono">${provider.requests_remaining ?? "—"}<span class="quota-divider">/</span>${provider.requests_limit ?? "—"}</td>
++      <td class="mono">${provider.tokens_remaining ?? "—"}<span class="quota-divider">/</span>${provider.tokens_limit ?? "—"}</td>
++      <td class="mono">${provider.cooldown_until > Date.now() / 1000 ? escapeHtml(formatDate(new Date(provider.cooldown_until * 1000).toISOString())) : "Ready"}</td>
++    </tr>`).join("");
++    return `<div class="content-inner">
++      ${pageHeading("Telemetry")}
++      <section class="telemetry-stats">
++        <div class="telemetry-stat"><span>Latency samples</span><strong>${latency.length}</strong></div>
++        <div class="telemetry-stat"><span>HTTP errors</span><strong>${errors.length}</strong></div>
++        <div class="telemetry-stat"><span>Input tokens</span><strong>${inputTokens.toLocaleString()}</strong></div>
++        <div class="telemetry-stat"><span>Output tokens</span><strong>${outputTokens.toLocaleString()}</strong></div>
++      </section>
++      <article class="surface-card telemetry-chart-card"><div class="card-heading"><h2>Provider latency</h2><span class="card-meta">Last 60 minutes · milliseconds</span></div><div class="telemetry-chart">${window.AscensionCharts.lineChart(latency, { label: "Provider latency during the last 60 minutes", unit: "ms" })}</div></article>
++      <article class="surface-card telemetry-chart-card"><div class="card-heading"><h2>HTTP error activity</h2><span class="card-meta">Recorded failures</span></div><div class="telemetry-chart">${window.AscensionCharts.lineChart(errors, { label: "HTTP error events during the last 60 minutes", unit: "events", color: "#F43F5E" })}</div></article>
++      <article class="surface-card provider-table-card"><div class="card-heading"><h2>Provider quotas</h2></div>${providerRows ? `<div class="table-scroll"><table class="data-table"><thead><tr><th>Provider</th><th>Model</th><th>HTTP</th><th>Requests</th><th>Tokens</th><th>Cooldown</th></tr></thead><tbody>${providerRows}</tbody></table></div>` : `<div class="table-empty">Provider status appears after the first real request.</div>`}</article>
+     </div>`;
+   }
+ 
+   function renderTeam(team) {
+     const isRed = team === "red";
+     const title = isRed ? "Red Team" : "Blue Team";
+-    const findings = (state.snapshot.threats || []).filter((threat) => threat.source.toLowerCase().startsWith(isRed ? "red" : "blue"));
+-    const content = findings.length ? findings.map((threat) => `<article class="finding-card"><span class="badge ${threat.severity === "critical" || threat.severity === "high" ? "red" : threat.severity === "medium" ? "amber" : "blue"}">${escapeHtml(threat.severity.toUpperCase())}</span><div><div class="finding-title">${escapeHtml(threat.title)}</div><div class="finding-desc">${escapeHtml(threat.description)}</div><div class="form-note mono" style="margin-top:6px">${escapeHtml(threat.target)} · ${escapeHtml(threat.source)}</div></div><time class="timestamp">${escapeHtml(formatDate(threat.created_at))}</time></article>`).join("") : `<div class="empty-state"><div><strong>No ${isRed ? "Red" : "Blue"} findings</strong>Verified findings are stored locally after agent runs.</div></div>`;
+-    return `<div class="content-inner">${pageHeader(title)}${card("Findings", content)}</div>`;
++    const findings = (state.snapshot.threats || []).filter((threat) => String(threat.source).toLowerCase().startsWith(isRed ? "red" : "blue"));
++    const agents = (state.snapshot.agents || []).filter((agent) => agent.team === team);
++    const findingMarkup = findings.length ? findings.map((threat) => `<article class="finding-row">
++      <span class="severity-pill severity-${escapeHtml(threat.severity)}">${escapeHtml(String(threat.severity).toUpperCase())}</span>
++      <div class="finding-content"><h3>${escapeHtml(threat.title)}</h3><p>${escapeHtml(threat.description)}</p><span class="finding-target">${escapeHtml(threat.target || "No target")} · ${escapeHtml(threat.source)}</span></div>
++      <time>${escapeHtml(formatDate(threat.created_at))}</time>
++    </article>`).join("") : `<div class="table-empty">Findings recorded by ${isRed ? "Red" : "Blue"} agents will appear here.</div>`;
++    const teamAgents = agents.length ? agents.map((agent) => `<span class="team-agent-chip">${escapeHtml(agent.name)}<small>${escapeHtml(agent.role)}</small></span>`).join("") : `<span class="card-meta">No agents assigned to this team</span>`;
++    return `<div class="content-inner">${pageHeading(title)}
++      <article class="surface-card team-agents-card"><div class="card-heading"><h2>Team roster</h2><span class="card-meta">${agents.length} agents</span></div><div class="team-agent-list">${teamAgents}</div></article>
++      <article class="surface-card findings-card"><div class="card-heading"><h2>Findings</h2><span class="card-meta">${findings.length} total</span></div>${findingMarkup}</article>
++    </div>`;
+   }
+ 
+   function renderRuns() {
+-    const runs = state.snapshot.runs || [];
+-    const rows = runs.length ? `<div class="data-table-wrap"><table class="data-table"><thead><tr><th>State</th><th>Task</th><th>Agent</th><th>Summary</th><th>Started</th><th>Finished</th></tr></thead><tbody>${runs.map((run) => `<tr><td><span class="badge ${statusClass(run.state)}">${escapeHtml(run.state.toUpperCase())}</span></td><td class="mono">${escapeHtml(run.task_id.slice(0, 8))}</td><td>${escapeHtml(run.agent_id)}</td><td>${escapeHtml(run.summary || run.error || "—")}</td><td class="mono">${escapeHtml(formatDate(run.started_at))}</td><td class="mono">${escapeHtml(formatDate(run.finished_at))}</td></tr>`).join("")}</tbody></table></div>` : `<div class="empty-state"><div><strong>No runs recorded</strong>The activity chart remains ready for the first run.</div></div>`;
+-    return `<div class="content-inner">${pageHeader("Runs")}${card("Run activity", `<div class="chart-container">${window.AscensionCharts.lineChart(runActivity(state.snapshot), { label: "Run activity over the last hour", unit: "runs" })}</div>`, "chart-card")}${card("Run history", rows)}</div>`;
++    const snapshot = state.snapshot;
++    const runs = snapshot.runs || [];
++    const tasks = new Map((snapshot.tasks || []).map((task) => [task.id, task.title]));
++    const agents = new Map((snapshot.agents || []).map((agent) => [agent.id, agent.name]));
++    const rows = runs.length ? runs.map((run) => `<tr>
++      <td><span class="run-state-pill ${statusClass(run.state)}">${escapeHtml(statusLabel(run.state))}</span></td>
++      <td class="run-task-cell">${escapeHtml(tasks.get(run.task_id) || run.task_id.slice(0, 8))}</td>
++      <td>${escapeHtml(agents.get(run.agent_id) || run.agent_id.slice(0, 8))}</td>
++      <td class="run-summary">${escapeHtml(run.summary || run.error || "—")}</td>
++      <td class="mono">${escapeHtml(formatDate(run.started_at))}</td><td class="mono">${escapeHtml(formatDate(run.finished_at))}</td>
++    </tr>`).join("") : "";
++    return `<div class="content-inner">${pageHeading("Runs")}
++      <article class="surface-card runs-card"><div class="card-heading"><h2>Run history</h2><span class="card-meta">${runs.length} recent</span></div>
++        ${rows ? `<div class="table-scroll"><table class="data-table"><thead><tr><th>State</th><th>Task</th><th>Agent</th><th>Summary</th><th>Started</th><th>Finished</th></tr></thead><tbody>${rows}</tbody></table></div>` : `<div class="table-empty">Run history will populate when the worker processes queued tasks.</div>`}
++      </article>
++    </div>`;
+   }
+ 
+   function renderSettings() {
+     const snapshot = state.snapshot;
+     const user = snapshot.user;
+-    return `<div class="content-inner">${pageHeader("Settings")}
++    return `<div class="content-inner">${pageHeading("Settings")}
+       <div class="settings-grid">
+-        <section class="card setting-section"><div class="card-title-row"><h2 class="card-title">Profile</h2></div>
++        <article class="surface-card settings-card"><div class="card-heading"><h2>Profile</h2></div>
+           <form id="profile-form" class="form-stack">
+             <label><span class="field-label">Username</span><input class="field-input" name="username" maxlength="80" value="${escapeHtml(user.username)}" required data-preserve="profile-username"></label>
+-            <label><span class="field-label">Title</span><input class="field-input" name="title" maxlength="80" value="${escapeHtml(user.title || "Founder")}" required></label>
+-            <label><span class="field-label">New PIN</span><input class="field-input" type="password" name="pin" minlength="4" maxlength="128" autocomplete="new-password" placeholder="${user.has_passcode ? "Leave blank to keep current PIN" : "Optional"}"></label>
+-            ${user.has_passcode ? `<label class="priority-toggle"><input type="checkbox" name="clear_pin"> Remove the stored PIN</label>` : ""}
+-            <div class="form-note">Automatic sign-in is enabled for this local profile.</div>
+-            <div class="form-row"><button class="button-primary" type="submit">Save profile</button><button class="button-danger" type="button" data-action="reset-profile">Reset profile</button></div>
++            <label><span class="field-label">Title</span><input class="field-input" name="title" maxlength="80" value="${escapeHtml(user.title || "Founder")}" required data-preserve="profile-title"></label>
++            <label><span class="field-label">New PIN</span><input class="field-input" type="password" name="pin" minlength="4" maxlength="128" autocomplete="new-password" placeholder="${user.has_passcode ? "Leave blank to keep current PIN" : "Optional"}" data-preserve="profile-pin"></label>
++            ${user.has_passcode ? `<label class="toggle-row"><input type="checkbox" name="clear_pin" data-preserve="profile-clear-pin"><span>Remove stored PIN</span></label>` : ""}
++            <div class="settings-actions"><button class="button-primary" type="submit">Save profile</button><button class="button-danger" type="button" data-action="reset-profile">Reset profile</button></div>
+           </form>
+-        </section>
+-        <section class="card setting-section"><div class="card-title-row"><h2 class="card-title">Project workspace</h2></div>
++        </article>
++        <article class="surface-card settings-card"><div class="card-heading"><h2>Project workspace</h2></div>
+           <form id="project-form" class="form-stack">
+-            <label><span class="field-label">Project path</span><div class="form-row"><input class="field-input grow" name="path" value="${escapeHtml(snapshot.project_path)}" data-preserve="settings-project-path" required><button class="icon-button" type="button" data-action="choose-project" aria-label="Choose project folder">${icon("folder", 15)}</button></div></label>
+-            <label><span class="field-label">Local target URL · loopback HEAD only</span><input class="field-input mono" name="target_url" value="${escapeHtml(snapshot.target_url)}" placeholder="http://127.0.0.1:3000"></label>
+-            <button class="button-secondary" type="submit">Save workspace</button>
++            <label><span class="field-label">Project path</span><div class="project-edit-row"><input class="field-input mono" name="path" value="${escapeHtml(snapshot.project_path)}" required data-preserve="settings-project-path"><button class="icon-button" type="button" data-action="choose-project" aria-label="Browse project folder">${icon("folder", 16)}</button></div></label>
++            <label><span class="field-label">Local target URL · loopback HEAD only</span><input class="field-input mono" name="target_url" value="${escapeHtml(snapshot.target_url)}" placeholder="http://127.0.0.1:3000" data-preserve="settings-target-url"></label>
++            <button class="button-secondary settings-save" type="submit">Save workspace</button>
+           </form>
+-        </section>
+-        <section class="card setting-section"><div class="card-title-row"><h2 class="card-title">Local storage</h2></div>
+-          <div class="form-stack"><div class="form-row"><span class="kpi-icon">${icon("database", 14)}</span><span>SQLite · WAL · synchronous NORMAL</span></div><div class="form-note">API keys are stored locally in SQLite. Keep this device account private.</div><div class="form-note">Profile reset removes only the username and PIN. Tasks, agents, and history remain on disk.</div></div>
+-        </section>
++        </article>
++        <article class="surface-card settings-card settings-storage"><div class="card-heading"><h2>Local storage</h2></div>
++          <div class="storage-row"><span class="storage-icon">${icon("database", 17)}</span><span>SQLite · WAL · synchronous NORMAL</span></div>
++          <p class="form-note">Provider keys are stored locally in SQLite and are not encrypted at rest.</p>
++        </article>
+       </div>
+     </div>`;
+   }
+@@ -349,72 +499,156 @@
+     }
+   }
+ 
+-  function renderDrawer() {
+-    const drawer = $("#ops-drawer");
+-    drawer.classList.toggle("collapsed", state.drawerCollapsed);
+-    if (state.drawerCollapsed) {
+-      drawer.innerHTML = "";
+-      return;
+-    }
+-    const tab = state.drawerTab;
+-    const body = tab === "chat" ? renderChatFeed() : renderActivityFeed();
+-    drawer.innerHTML = `<div class="drawer-header"><div class="drawer-title">${icon("chat", 16)}Ops Manager</div><button class="icon-button" type="button" data-action="toggle-drawer" aria-label="Collapse Ops Manager">${icon("chevron", 15)}</button></div>
+-      <div class="drawer-tabs"><button type="button" data-drawer-tab="chat" class="button-quiet${tab === "chat" ? " active" : ""}">Chat</button><button type="button" data-drawer-tab="activity" class="button-quiet${tab === "activity" ? " active" : ""}">Activity</button></div>
+-      ${body}`;
+-  }
+-
+   function renderChatFeed() {
+     const entries = state.snapshot.chat || [];
+-    const feed = entries.length ? entries.map((entry) => `<article class="chat-message ${entry.role === "ceo" ? "ceo" : entry.role === "system" ? "system" : ""}"><div class="chat-role">${escapeHtml(entry.role)}${entry.priority_interrupt ? " · PRIORITY" : ""}</div>${escapeHtml(entry.message)}</article>`).join("") : `<div class="empty-state"><div><strong>Ops chat is ready</strong>Send a brief to the configured Ops Manager.</div></div>`;
+-    return `<div class="drawer-feed" id="drawer-feed">${feed}</div><form id="ops-form" class="chat-compose"><textarea name="message" maxlength="8000" placeholder="Message the Ops Manager…" data-preserve="ops-message"></textarea><div class="chat-compose-row"><label class="priority-toggle"><input type="checkbox" name="priority_interrupt"> Priority interrupt</label><button class="button-primary" type="submit">${icon("send", 14)}Send</button></div></form>`;
++    if (!entries.length) return `<div class="drawer-empty"><span class="empty-icon">${icon("chat", 21)}</span><strong>Start a brief</strong><span>Messages and action notes will appear here.</span></div>`;
++    return entries.map((entry) => `<article class="chat-entry ${entry.role === "ceo" ? "from-ceo" : entry.role === "system" ? "from-system" : "from-ops"}">
++      <div class="chat-entry-head"><span>${escapeHtml(entry.role === "ceo" ? "YOU" : entry.role === "ops" ? "OPS MANAGER" : "SYSTEM")}</span><time>${escapeHtml(formatTime(entry.created_at))}</time>${entry.priority_interrupt ? `<span class="priority-flag">PRIORITY</span>` : ""}</div>
++      <p>${escapeHtml(entry.message)}</p>
++    </article>`).join("");
+   }
+ 
+   function renderActivityFeed() {
+-    const entries = (state.snapshot.logs || []).slice(-12).reverse();
+-    const feed = entries.length ? entries.map((entry) => `<article class="chat-message ${entry.level === "error" || entry.level === "warning" ? "system" : ""}"><div class="chat-role">${escapeHtml(entry.stream)} · ${escapeHtml(formatDate(entry.created_at))}</div><strong>${escapeHtml(entry.actor || entry.agent_id || "System")}</strong><br>${escapeHtml(entry.message)}</article>`).join("") : `<div class="empty-state"><div><strong>Activity feed is clear</strong>Run and agent actions appear here.</div></div>`;
+-    return `<div class="drawer-feed">${feed}</div>`;
++    const entries = (state.snapshot.logs || []).slice(-30).reverse();
++    if (!entries.length) return `<div class="drawer-empty"><span class="empty-icon">${icon("pulse", 21)}</span><strong>Activity will appear here</strong><span>Worker and provider events are recorded locally.</span></div>`;
++    return entries.map((entry) => `<article class="activity-entry">
++      <div class="activity-entry-head"><span class="activity-stream">${escapeHtml(entry.stream)}</span><time>${escapeHtml(formatTime(entry.created_at))}</time></div>
++      <strong>${escapeHtml(entry.actor || entry.agent_id || "System")}</strong><p>${escapeHtml(entry.message)}</p>
++    </article>`).join("");
++  }
++
++  function formatDate(value) {
++    if (!value) return "—";
++    const date = new Date(value);
++    if (Number.isNaN(date.getTime())) return "—";
++    return date.toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+   }
+ 
+-  function renderModal(title, body, footer = "", id = "modal-form") {
+-    $("#modal-root").innerHTML = `<div class="modal-backdrop" data-action="backdrop-close"><section class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title"><header class="modal-header"><h2 id="modal-title" class="modal-title">${escapeHtml(title)}</h2><button type="button" class="icon-button" data-action="close-modal" aria-label="Close">${icon("close", 15)}</button></header><div class="modal-body">${body}</div>${footer ? `<footer class="modal-footer">${footer}</footer>` : ""}</section></div>`;
++  function formatTime(value) {
++    const date = new Date(value);
++    if (Number.isNaN(date.getTime())) return "—";
++    return date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
++  }
++
++  function renderDrawer() {
++    const layer = $("#drawer-layer");
++    const previousFeed = layer.querySelector("#drawer-feed");
++    const previousScrollTop = previousFeed?.scrollTop || 0;
++    const wasAtBottom = Boolean(previousFeed && previousFeed.scrollHeight - previousFeed.scrollTop - previousFeed.clientHeight < 48);
++    const feed = state.drawerTab === "chat" ? renderChatFeed() : renderActivityFeed();
++    layer.innerHTML = `<div class="drawer-scrim${state.drawerOpen ? " is-visible" : ""}" data-action="close-drawer" aria-hidden="${!state.drawerOpen}"></div>
++      <aside class="ops-drawer${state.drawerOpen ? " is-open" : ""}" aria-label="Ops Manager" aria-hidden="${!state.drawerOpen}"${state.drawerOpen ? "" : " inert"}>
++        <header class="drawer-header"><div class="drawer-heading">${icon("chat", 17)}<h2>Ops Manager</h2></div><button class="icon-button" type="button" data-action="toggle-drawer" aria-label="Close Ops Manager">${icon("close", 15)}</button></header>
++        <div class="drawer-tabs"><button type="button" class="drawer-tab${state.drawerTab === "chat" ? " is-active" : ""}" data-drawer-tab="chat">Chat</button><button type="button" class="drawer-tab${state.drawerTab === "activity" ? " is-active" : ""}" data-drawer-tab="activity">Activity</button></div>
++        <div class="drawer-feed" id="drawer-feed">${feed}</div>
++        ${state.drawerTab === "chat" ? `<form id="ops-form" class="drawer-composer">
++          <textarea name="message" maxlength="8000" placeholder="Message the Ops Manager…" aria-label="Message the Ops Manager" data-preserve="ops-message"></textarea>
++          <div class="composer-footer"><label class="toggle-row priority-toggle"><input type="checkbox" name="priority_interrupt" data-preserve="ops-priority"><span>Priority interrupt</span></label><button class="button-primary send-button" type="submit"${state.busy ? " disabled" : ""}>${icon("send", 14)}<span>Send</span></button></div>
++        </form>` : ""}
++      </aside>`;
++    const currentFeed = layer.querySelector("#drawer-feed");
++    if (currentFeed) currentFeed.scrollTop = !previousFeed || wasAtBottom ? currentFeed.scrollHeight : previousScrollTop;
++  }
++
++  function renderModal(title, body, footer, dialogClass = "") {
++    $("#modal-root").innerHTML = `<div class="modal-backdrop" data-action="backdrop-close"><section class="modal-dialog ${dialogClass}" role="dialog" aria-modal="true" aria-labelledby="modal-title">
++      <header class="modal-header"><h2 id="modal-title">${escapeHtml(title)}</h2><button class="icon-button" type="button" data-action="close-modal" aria-label="Close dialog">${icon("close", 15)}</button></header>
++      <div class="modal-body">${body}</div>${footer ? `<footer class="modal-footer">${footer}</footer>` : ""}
++    </section></div>`;
++    state.modal = title;
+     const first = $("#modal-root input, #modal-root select, #modal-root textarea");
+-    if (first) window.setTimeout(() => first.focus(), 20);
+-    return $("#modal-root form");
++    if (first) window.setTimeout(() => first.focus(), 25);
+   }
+ 
+   function closeModal() {
+     $("#modal-root").innerHTML = "";
++    state.modal = null;
+     state.modelCatalog = null;
+     state.keyProviderManuallySelected = false;
++    window.clearTimeout(state.modelRequestTimer);
++    state.modelRequestSequence += 1;
++  }
++
++  function setAgentWizardStep(step) {
++    state.agentWizardStep = Math.max(0, Math.min(2, step));
++    $$("[data-agent-step]").forEach((node) => {
++      const index = Number(node.dataset.agentStep);
++      node.classList.toggle("is-active", index === state.agentWizardStep);
++      node.classList.toggle("is-complete", index < state.agentWizardStep);
++    });
++    $$("[data-agent-panel]").forEach((node) => {
++      node.hidden = Number(node.dataset.agentPanel) !== state.agentWizardStep;
++    });
++    const back = $("[data-action=agent-back]");
++    const next = $("[data-action=agent-next]");
++    const save = $("#agent-submit");
++    if (back) back.hidden = state.agentWizardStep === 0;
++    if (next) next.hidden = state.agentWizardStep === 2;
++    if (save) save.hidden = state.agentWizardStep !== 2;
++    const first = $(`[data-agent-panel="${state.agentWizardStep}"] input, [data-agent-panel="${state.agentWizardStep}"] select`);
++    if (first) first.focus();
++  }
++
++  function updateRoleAccess(role) {
++    const badge = $("#agent-role-access");
++    if (!badge) return;
++    const canWrite = writeRoles.has(role);
++    badge.className = `permission-pill ${canWrite ? "can-write" : "read-only"}`;
++    badge.textContent = canWrite ? "Write access" : "Read only";
+   }
+ 
+   function openAddAgent() {
++    state.agentWizardStep = 0;
++    state.modelCatalog = null;
++    state.keyProviderManuallySelected = false;
+     const roleOptions = roles.map((role) => `<option value="${escapeHtml(role)}">${escapeHtml(role)}</option>`).join("");
+     const providerOptions = ["Auto", "Groq", "Gemini", "Anthropic", "OpenRouter", "Cerebras", "OpenAI", "DeepSeek"].map((provider) => `<option value="${escapeHtml(provider)}">${escapeHtml(provider)}</option>`).join("");
+-    const body = `<form id="agent-form" class="form-stack">
+-      <label><span class="field-label">Role preset</span><select class="field-select" name="role" required>${roleOptions}</select></label>
+-      <label><span class="field-label">Name</span><input class="field-input" name="name" maxlength="80" placeholder="Suggested from role"></label>
+-      <label><span class="field-label">API key</span><input class="field-input mono" name="api_key" type="password" autocomplete="off" placeholder="Paste provider key" required></label>
+-      <div class="detected-line" id="provider-detection">Provider detection runs locally.</div>
+-      <div id="model-summary" class="model-help">Verified provider defaults are available if model discovery is offline.</div>
+-      <details id="agent-advanced"><summary class="advanced-toggle"><span>Advanced provider / model override</span>${icon("chevron", 13)}</summary><div class="advanced-panel">
+-        <label><span class="field-label">Provider</span><select class="field-select" name="provider">${providerOptions}</select></label>
+-        <label><span class="field-label">Model</span><select class="field-select" name="model" disabled><option value="">Paste a key to load models</option></select></label>
+-      </div></details>
+-      <div class="form-note">The role preset supplies the specialized system prompt, team, write permission, and routing alias.</div>
++    const body = `<form id="agent-form" class="agent-wizard">
++      <div class="wizard-steps" aria-label="Agent setup steps">
++        <div class="wizard-step is-active" data-agent-step="0"><span>01</span><b>Role</b></div><span class="wizard-connector"></span>
++        <div class="wizard-step" data-agent-step="1"><span>02</span><b>Name</b></div><span class="wizard-connector"></span>
++        <div class="wizard-step" data-agent-step="2"><span>03</span><b>Provider</b></div>
++      </div>
++      <section class="wizard-panel form-stack" data-agent-panel="0">
++        <div class="wizard-panel-title"><span class="eyebrow">ROLE PRESET</span><span id="agent-role-access" class="permission-pill read-only">Read only</span></div>
++        <label><span class="field-label">Choose a role</span><select class="field-select" name="role" required>${roleOptions}</select></label>
++        <div class="role-note"><span class="role-note-icon">${icon("spark", 16)}</span><span>The role supplies its specialist prompt, routing alias, team, and file permissions.</span></div>
++      </section>
++      <section class="wizard-panel form-stack" data-agent-panel="1" hidden>
++        <span class="eyebrow">AGENT NAME</span>
++        <label><span class="field-label">Display name</span><input class="field-input" name="name" maxlength="80" placeholder="Suggested from role" data-preserve="agent-name"></label>
++        <div class="role-note"><span class="role-note-icon">${icon("user", 16)}</span><span>You can change the suggested name at any time.</span></div>
++      </section>
++      <section class="wizard-panel form-stack" data-agent-panel="2" hidden>
++        <span class="eyebrow">PROVIDER KEY</span>
++        <label><span class="field-label">API key</span><input class="field-input mono" name="api_key" type="password" maxlength="256" autocomplete="off" placeholder="Paste provider key" required data-preserve="agent-api-key"></label>
++        <div class="provider-detection" id="provider-detection">Provider is detected from the key prefix.</div>
++        <div class="model-status" id="model-summary">Live models load in the background; verified defaults remain available offline.</div>
++        <details class="advanced-models"><summary>Advanced provider and model override ${icon("chevronDown", 13)}</summary><div class="advanced-fields">
++          <label><span class="field-label">Provider</span><select class="field-select" name="provider">${providerOptions}</select></label>
++          <label><span class="field-label">Model</span><select class="field-select" name="model" disabled><option value="">Paste a key to load models</option></select></label>
++        </div></details>
++      </section>
+     </form>`;
+-    const footer = `<button type="button" class="button-secondary" data-action="close-modal">Cancel</button><button class="button-primary" type="submit" form="agent-form">Save agent</button>`;
+-    renderModal("Add agent", body, footer);
++    const footer = `<button class="button-secondary" type="button" data-action="close-modal">Cancel</button><button class="button-secondary wizard-back" type="button" data-action="agent-back" hidden>Back</button><button class="button-primary" type="button" data-action="agent-next">Continue ${icon("arrowRight", 14)}</button><button id="agent-submit" class="button-primary" type="submit" form="agent-form" hidden>Create agent ${icon("check", 14)}</button>`;
++    renderModal("Add Agent", body, footer, "agent-modal");
+     const form = $("#agent-form");
+     const role = $("[name=role]", form);
+     const name = $("[name=name]", form);
+     state.currentSuggestedName = suggestedNames[role.value];
+     name.value = state.currentSuggestedName;
++    updateRoleAccess(role.value);
++    setAgentWizardStep(0);
++
+     role.addEventListener("change", () => {
+-      if (!name.value.trim() || name.value === state.currentSuggestedName) name.value = suggestedNames[role.value] || "Ascension Agent";
++      const suggestion = state.currentSuggestedName;
++      if (!name.value.trim() || name.value === suggestion) name.value = suggestedNames[role.value] || "Ascension Agent";
+       state.currentSuggestedName = suggestedNames[role.value] || "Ascension Agent";
++      updateRoleAccess(role.value);
+     });
+-    $("[name=provider]", form).addEventListener("change", (event) => {
++
++    const providerSelect = $("[name=provider]", form);
++    providerSelect.addEventListener("change", (event) => {
+       state.keyProviderManuallySelected = event.target.value !== "Auto";
+       window.clearTimeout(state.modelRequestTimer);
+       const sequence = ++state.modelRequestSequence;
+@@ -423,7 +657,7 @@
+     $("[name=api_key]", form).addEventListener("input", (event) => {
+       state.keyProviderManuallySelected = false;
+       state.modelCatalog = null;
+-      $("[name=provider]", form).value = "Auto";
++      providerSelect.value = "Auto";
+       window.clearTimeout(state.modelRequestTimer);
+       const modelSelect = $("[name=model]", form);
+       modelSelect.disabled = true;
+@@ -431,10 +665,9 @@
+       const key = event.target.value.trim();
+       const sequence = ++state.modelRequestSequence;
+       if (key.length < 8) {
+-        $("#provider-detection").textContent = "Provider detection runs locally.";
+-        $("#model-summary").textContent = "Verified provider defaults are available if model discovery is offline.";
+-        $("[name=model]", form).disabled = true;
+-        $("[name=model]", form).innerHTML = '<option value="">Paste a key to load models</option>';
++        $("#provider-detection").textContent = "Provider is detected from the key prefix.";
++        $("#model-summary").textContent = "Live models load in the background; verified defaults remain available offline.";
++        modelSelect.innerHTML = '<option value="">Paste a key to load models</option>';
+         return;
+       }
+       state.modelRequestTimer = window.setTimeout(async () => {
+@@ -442,39 +675,30 @@
+           const detection = await call("detect_provider", { apiKey: key });
+           if (sequence !== state.modelRequestSequence) return;
+           if (detection) {
+-            $("#provider-detection").textContent = `Detected provider: ${detection.provider}`;
+-            $("[name=provider]", form).value = "Auto";
++            $("#provider-detection").textContent = `Detected ${detection.provider} · ${detection.default_model}`;
+             await refreshModelCatalog(key, detection.provider, sequence);
+           } else {
+-            $("#provider-detection").textContent = "Choose a provider in Advanced.";
+-            $("[name=model]", form).innerHTML = '<option value="">Select a provider in Advanced</option>';
++            $("#provider-detection").textContent = "Unrecognized prefix · choose a provider in Advanced.";
++            modelSelect.innerHTML = '<option value="">Choose provider first</option>';
+           }
+         } catch (error) {
+           if (sequence === state.modelRequestSequence) toast(error.message, true);
+         }
+-      }, 420);
+-    });
+-    form.addEventListener("submit", async (event) => {
+-      event.preventDefault();
+-      const payload = new FormData(form);
+-      const providerOverride = String(payload.get("provider") || "Auto");
+-      const modelSelect = $("[name=model]", form);
+-      const model = modelSelect.value || state.modelCatalog?.selected_model || "";
+-      try {
+-        await call("add_agent", { input: {
+-          name: String(payload.get("name") || ""),
+-          role: String(payload.get("role") || ""),
+-          provider: providerOverride === "Auto" ? "" : providerOverride,
+-          model,
+-          api_key: String(payload.get("api_key") || ""),
+-        } });
+-        closeModal();
+-        await refreshSnapshot();
+-        toast("Agent added and ready for routing.");
+-      } catch (error) { toast(error.message, true); }
++      }, 350);
+     });
+   }
+ 
++  function isDeprecatedModel(modelId) {
++    const id = String(modelId || "").toLowerCase();
++    return /(^|[/:_-])(deprecated|retired|legacy|sunset|inactive)(?:$|[/:_-])/.test(id)
++      || /(?:^|\/)text-davinci(?:-|$)/.test(id)
++      || /(?:^|\/)code-davinci(?:-|$)/.test(id)
++      || /(?:^|\/)gpt-3\.5-turbo(?:-|$)/.test(id)
++      || /(?:^|\/)gpt-4(?:-32k)?-(?:0314|0613)(?:-|$)/.test(id)
++      || /(?:^|\/)claude-(?:instant|2)(?:-|\.|$)/.test(id)
++      || /(?:^|\/)gemini-(?:1(?:\.0)?|1\.5)(?:-|$)/.test(id);
++  }
++
+   async function refreshModelCatalog(apiKey, provider = "", sequence = state.modelRequestSequence) {
+     if (!apiKey || apiKey.trim().length < 8) return;
+     const form = $("#agent-form");
+@@ -482,16 +706,32 @@
+     try {
+       const catalog = await call("fetch_models", { input: { api_key: apiKey.trim(), provider } });
+       if (!$("#agent-form") || sequence !== state.modelRequestSequence) return;
+-      state.modelCatalog = catalog;
++      const liveModels = (catalog.models || []).filter((model) => model?.id && !isDeprecatedModel(model.id));
++      const models = [...liveModels];
++      const currentDefault = String(catalog.default_model || "");
++      const usingFallbackDefault = models.length === 0 && currentDefault && !isDeprecatedModel(currentDefault);
++      if (usingFallbackDefault) models.push({ id: currentDefault, name: currentDefault });
++      const selectedModel = models.some((model) => model.id === catalog.selected_model)
++        ? catalog.selected_model
++        : models[0]?.id || "";
++      state.modelCatalog = { ...catalog, models, selected_model: selectedModel };
+       const select = $("[name=model]", form);
+-      select.innerHTML = catalog.models.map((model) => `<option value="${escapeHtml(model.id)}">${escapeHtml(model.name || model.id)}</option>`).join("");
+-      select.disabled = catalog.models.length === 0;
+-      if (catalog.selected_model) select.value = catalog.selected_model;
+-      $("#model-summary").textContent = catalog.live ? `${catalog.models.length} live models loaded · ${catalog.selected_model} selected` : `Using verified ${catalog.provider} defaults · ${catalog.selected_model || "no default available"} selected`;
++      select.innerHTML = models.map((model) => `<option value="${escapeHtml(model.id)}">${escapeHtml(model.name || model.id)}</option>`).join("");
++      select.disabled = !models.length;
++      if (selectedModel) select.value = selectedModel;
++      if (catalog.live && liveModels.length) {
++        $("#model-summary").textContent = `${liveModels.length} current models · ${selectedModel} selected`;
++      } else if (usingFallbackDefault) {
++        $("#model-summary").textContent = `No current models returned · using stable default ${selectedModel}`;
++      } else if (models.length) {
++        $("#model-summary").textContent = `Verified ${catalog.provider || "provider"} defaults · ${selectedModel} selected`;
++      } else {
++        $("#model-summary").textContent = "No non-deprecated models are available for this provider.";
++      }
+       if (!state.keyProviderManuallySelected) $("[name=provider]", form).value = "Auto";
+     } catch (error) {
+       if (sequence === state.modelRequestSequence) {
+-        $("#model-summary").textContent = "Live discovery failed. Verified provider defaults will be used.";
++        $("#model-summary").textContent = "Live model discovery failed; verified defaults will be used.";
+         toast(error.message, true);
+       }
+     }
+@@ -499,50 +739,34 @@
+ 
+   function openNewTask() {
+     const assigneeOptions = (state.snapshot.agents || []).map((agent) => `<option value="${escapeHtml(agent.id)}">${escapeHtml(agent.name)} · ${escapeHtml(agent.role)}</option>`).join("");
++    const stageOptions = stages.map(([stage, label]) => `<option value="${stage}">${label}</option>`).join("");
+     const body = `<form id="task-form" class="form-stack">
+-      <label><span class="field-label">Work item</span><input class="field-input" name="title" maxlength="180" placeholder="Short outcome" required></label>
+-      <label><span class="field-label">Acceptance criteria and context</span><textarea class="field-textarea" name="description" maxlength="20000" placeholder="What should be true when this is complete?"></textarea></label>
+-      <div class="form-grid"><label><span class="field-label">Starting stage</span><select class="field-select" name="stage">${stageOptions.filter(([stage]) => stage !== "shipped").map(([stage, label]) => `<option value="${stage}">${label}</option>`).join("")}</select></label>
+-        <label><span class="field-label">Priority</span><select class="field-select" name="priority"><option>P2</option><option>P1</option><option>P0</option><option>P3</option></select></label></div>
++      <label><span class="field-label">Task title</span><input class="field-input" name="title" maxlength="180" placeholder="Short, clear outcome" required data-preserve="task-title"></label>
++      <label><span class="field-label">Description and acceptance criteria</span><textarea class="field-textarea" name="description" maxlength="20000" placeholder="What should be true when this is complete?" data-preserve="task-description"></textarea></label>
++      <div class="form-grid"><label><span class="field-label">Starting stage</span><select class="field-select" name="stage">${stageOptions}</select></label><label><span class="field-label">Priority</span><select class="field-select" name="priority"><option value="P2">P2 · Normal</option><option value="P1">P1 · High</option><option value="P0">P0 · Critical</option><option value="P3">P3 · Low</option></select></label></div>
+       <label><span class="field-label">Assignee</span><select class="field-select" name="assignee_id"><option value="">Auto assign by stage</option>${assigneeOptions}</select></label>
+-      <label><span class="field-label">Allowed project-relative files · optional</span><textarea class="field-textarea mono" name="allowed_files" placeholder="Leave blank to infer safe paths from the task and repository tree"></textarea></label>
++      <label><span class="field-label">Allowed project-relative files · optional</span><textarea class="field-textarea mono" name="allowed_files" placeholder="Leave blank to infer safe paths from the task and repository tree" data-preserve="task-files"></textarea></label>
+     </form>`;
+-    const footer = `<button type="button" class="button-secondary" data-action="close-modal">Cancel</button><button class="button-primary" type="submit" form="task-form">Create task</button>`;
+-    renderModal("Create task", body, footer);
+-    $("#task-form").addEventListener("submit", async (event) => {
+-      event.preventDefault();
+-      const data = new FormData(event.currentTarget);
+-      const allowed = String(data.get("allowed_files") || "").split(/\r?\n/).map((path) => path.trim()).filter(Boolean);
+-      try {
+-        await call("create_task", { input: {
+-          title: String(data.get("title") || ""),
+-          description: String(data.get("description") || ""),
+-          stage: String(data.get("stage") || "plan"),
+-          priority: String(data.get("priority") || "P2"),
+-          assignee_id: String(data.get("assignee_id") || "") || null,
+-          allowed_files: allowed,
+-        } });
+-        closeModal();
+-        await refreshSnapshot();
+-        toast("Task queued with safe path and stage routing.");
+-      } catch (error) { toast(error.message, true); }
+-    });
++    const footer = `<button class="button-secondary" type="button" data-action="close-modal">Cancel</button><button class="button-primary" type="submit" form="task-form">Create task ${icon("check", 14)}</button>`;
++    renderModal("New Task", body, footer);
+   }
+ 
+   function openResetConfirmation() {
+-    const body = `<div class="form-stack"><p class="form-note" style="margin:0;color:#C5CFDC">Reset the local profile and return to first-launch onboarding? Your tasks, agents, keys, and history will stay in SQLite.</p><label class="field-label">Type RESET to confirm<input class="field-input" id="reset-confirm" autocomplete="off"></label></div>`;
+-    const footer = `<button type="button" class="button-secondary" data-action="close-modal">Cancel</button><button type="button" class="button-danger" data-action="confirm-reset">Reset profile</button>`;
++    const body = `<div class="reset-copy"><p>Reset the local profile and return to account setup?</p><span>Your tasks, agents, keys, and history stay in SQLite.</span><label class="form-stack reset-confirm-field"><span class="field-label">Type RESET to confirm</span><input class="field-input" id="reset-confirm" autocomplete="off" data-preserve="reset-confirm"></label></div>`;
++    const footer = `<button class="button-secondary" type="button" data-action="close-modal">Cancel</button><button class="button-danger" type="button" data-action="confirm-reset">Reset profile</button>`;
+     renderModal("Reset profile", body, footer);
+   }
+ 
+-  async function chooseProject() {
++  async function chooseProject(button) {
+     try {
+       const path = await call("choose_project_folder");
+       if (!path) return;
+-      const targetUrl = state.snapshot.target_url || "";
+-      await call("set_project", { input: { path, target_url: targetUrl } });
+-      await refreshSnapshot();
+-      toast("Project directory saved.");
++      const form = button.closest("form");
++      const pathInput = form?.querySelector('[name="path"]');
++      if (pathInput) {
++        pathInput.value = path;
++        pathInput.dispatchEvent(new Event("input", { bubbles: true }));
++      }
+     } catch (error) { toast(error.message, true); }
+   }
+ 
+@@ -560,7 +784,9 @@
+         await refreshSnapshot();
+         toast("Profile saved.");
+       } catch (error) { toast(error.message, true); }
+-    } else if (form.id === "profile-form") {
++      return;
++    }
++    if (form.id === "profile-form") {
+       event.preventDefault();
+       const data = new FormData(form);
+       try {
+@@ -573,81 +799,171 @@
+         await refreshSnapshot();
+         toast("Profile updated.");
+       } catch (error) { toast(error.message, true); }
+-    } else if (form.id === "project-form") {
++      return;
++    }
++    if (form.id === "project-form" || form.id === "project-inline-form") {
+       event.preventDefault();
+       const data = new FormData(form);
++      const path = String(data.get("path") || "").trim();
++      const targetUrl = form.id === "project-form" ? String(data.get("target_url") || "") : state.snapshot.target_url || "";
+       try {
+-        await call("set_project", { input: { path: String(data.get("path") || ""), target_url: String(data.get("target_url") || "") } });
++        await call("set_project", { input: { path, target_url: targetUrl } });
++        state.projectEditorOpen = false;
+         await refreshSnapshot();
+-        toast("Workspace saved.");
++        toast("Project path saved.");
+       } catch (error) { toast(error.message, true); }
+-    } else if (form.id === "ops-form") {
++      return;
++    }
++    if (form.id === "ops-form") {
+       event.preventDefault();
++      if (state.busy) return;
+       const data = new FormData(form);
+       const message = String(data.get("message") || "").trim();
+-      if (!message || state.busy) return;
++      if (!message) return;
++      const isPriority = data.get("priority_interrupt") === "on";
++      const textarea = form.querySelector("textarea[name=message]");
++      if (textarea) textarea.value = "";
+       state.busy = true;
++      renderDrawer();
+       try {
+-        await call("send_ops_message", { message, priorityInterrupt: data.get("priority_interrupt") === "on" });
++        await call("send_ops_message", { message, priorityInterrupt: isPriority });
+         await refreshSnapshot();
+-      } catch (error) { toast(error.message, true); await refreshSnapshot().catch(() => {}); }
+-      finally { state.busy = false; }
++      } catch (error) {
++        const currentInput = $('[data-preserve="ops-message"]');
++        if (currentInput) currentInput.value = message;
++        toast(error.message, true);
++        await refreshSnapshot().catch(() => {});
++      } finally {
++        state.busy = false;
++        renderDrawer();
++      }
++      return;
++    }
++    if (form.id === "agent-form") {
++      event.preventDefault();
++      if (state.agentWizardStep < 2) {
++        setAgentWizardStep(state.agentWizardStep + 1);
++        return;
++      }
++      const data = new FormData(form);
++      const key = String(data.get("api_key") || "").trim();
++      const providerOverride = String(data.get("provider") || "Auto");
++      const modelSelect = form.querySelector('[name="model"]');
++      const model = modelSelect.value || state.modelCatalog?.selected_model || "";
++      try {
++        await call("add_agent", { input: {
++          name: String(data.get("name") || "").trim(),
++          role: String(data.get("role") || ""),
++          provider: providerOverride === "Auto" ? "" : providerOverride,
++          model,
++          api_key: key,
++        } });
++        closeModal();
++        await refreshSnapshot();
++        toast("Agent added.");
++      } catch (error) { toast(error.message, true); }
++      return;
++    }
++    if (form.id === "task-form") {
++      event.preventDefault();
++      const data = new FormData(form);
++      const allowed = String(data.get("allowed_files") || "").split(/\r?\n/).map((path) => path.trim()).filter(Boolean);
++      try {
++        await call("create_task", { input: {
++          title: String(data.get("title") || "").trim(),
++          description: String(data.get("description") || "").trim(),
++          stage: String(data.get("stage") || "plan"),
++          priority: String(data.get("priority") || "P2"),
++          assignee_id: String(data.get("assignee_id") || "") || null,
++          allowed_files: allowed,
++        } });
++        closeModal();
++        await refreshSnapshot();
++        toast("Task added to the pipeline.");
++      } catch (error) { toast(error.message, true); }
+     }
+   }
+ 
+   async function handleClick(event) {
+-    const nav = event.target.closest("[data-view]");
++    const target = event.target instanceof Element ? event.target : event.target.parentElement;
++    if (!target) return;
++    const nav = target.closest("[data-view]");
+     if (nav) {
+-      state.view = nav.getAttribute("data-view");
+-      renderRail();
+-      renderView();
++      state.view = nav.dataset.view;
++      renderApp();
+       return;
+     }
+-    const tab = event.target.closest("[data-drawer-tab]");
++    const tab = target.closest("[data-drawer-tab]");
+     if (tab) {
+-      state.drawerTab = tab.getAttribute("data-drawer-tab");
++      state.drawerTab = tab.dataset.drawerTab;
+       renderDrawer();
+       return;
+     }
+-    const button = event.target.closest("[data-action]");
++    const button = target.closest("[data-action]");
+     if (!button) return;
+-    const action = button.getAttribute("data-action");
++    const action = button.dataset.action;
+     try {
+-      if (action === "toggle-drawer") {
+-        state.drawerCollapsed = !state.drawerCollapsed;
+-        renderRail(); renderDrawer();
++      if (action === "toggle-sidebar") {
++        state.sidebarCollapsed = !state.sidebarCollapsed;
++        renderApp();
++      } else if (action === "toggle-drawer") {
++        state.drawerOpen = !state.drawerOpen;
++        if (state.drawerOpen) state.unread = 0;
++        renderApp();
++      } else if (action === "close-drawer") {
++        state.drawerOpen = false;
++        renderApp();
++      } else if (action === "toggle-project-editor") {
++        state.projectEditorOpen = !state.projectEditorOpen;
++        renderTopbar();
++        if (state.projectEditorOpen) $("#project-inline-path")?.focus();
+       } else if (action === "choose-project") {
+-        await chooseProject();
++        await chooseProject(button);
+       } else if (action === "toggle-run") {
++        button.disabled = true;
+         await call("set_running", { running: !state.snapshot.is_running });
+         await refreshSnapshot();
+         toast(state.snapshot.is_running ? "Worker running." : "Worker paused.");
+-      } else if (action === "new-agent") {
+-        openAddAgent();
+       } else if (action === "new-task") {
+         openNewTask();
+-      } else if (action === "close-modal" || (action === "backdrop-close" && event.target === button)) {
++      } else if (action === "new-agent") {
++        openAddAgent();
++      } else if (action === "agent-next") {
++        if (state.agentWizardStep === 0) {
++          const role = $("#agent-form [name=role]");
++          if (!role?.reportValidity()) return;
++        }
++        setAgentWizardStep(state.agentWizardStep + 1);
++      } else if (action === "agent-back") {
++        setAgentWizardStep(state.agentWizardStep - 1);
++      } else if (action === "close-modal" || (action === "backdrop-close" && target === button)) {
+         closeModal();
++      } else if (action === "advance-task") {
++        button.disabled = true;
++        await call("move_task", { id: button.dataset.id, stage: button.dataset.nextStage });
++        await refreshSnapshot();
++        toast(`Task moved to ${stageLabel(button.dataset.nextStage)}.`);
+       } else if (action === "test-agent") {
+         button.disabled = true;
+         const result = await call("test_agent", { id: button.dataset.id });
+         await refreshSnapshot();
+         toast(`Test complete · ${result}`);
+       } else if (action === "remove-agent") {
+-        if (!window.confirm("Remove this agent and its private key? Historical runs and findings remain.")) return;
++        const agent = state.snapshot.agents.find((item) => item.id === button.dataset.id);
++        if (!window.confirm(`Remove ${agent?.name || "this agent"} and its private key?`)) return;
+         await call("remove_agent", { id: button.dataset.id });
+         await refreshSnapshot();
+         toast("Agent removed.");
+       } else if (action === "save-prompt") {
+-        const prompt = $(`[data-agent-prompt="${CSS.escape(button.dataset.id)}"]`)?.value || "";
+-        await call("save_agent_prompt", { id: button.dataset.id, prompt });
++        const editor = $$('[data-agent-prompt]').find((node) => node.dataset.agentPrompt === button.dataset.id);
++        await call("save_agent_prompt", { id: button.dataset.id, prompt: editor?.value || "" });
+         await refreshSnapshot();
+         toast("System prompt saved.");
+       } else if (action === "delete-task") {
+-        if (!window.confirm("Remove this task from the local queue?")) return;
++        if (!window.confirm("Delete this task from the local queue?")) return;
+         await call("delete_task", { id: button.dataset.id });
+         await refreshSnapshot();
+-        toast("Task removed.");
++        toast("Task deleted.");
+       } else if (action === "retry-task") {
+         await call("retry_task", { id: button.dataset.id });
+         await refreshSnapshot();
+@@ -655,63 +971,73 @@
+       } else if (action === "reset-profile") {
+         openResetConfirmation();
+       } else if (action === "confirm-reset") {
+-        if ($("#reset-confirm")?.value !== "RESET") { toast("Type RESET to confirm profile reset.", true); return; }
++        if ($("#reset-confirm")?.value !== "RESET") { toast("Type RESET to confirm.", true); return; }
+         await call("reset_profile");
+         state.view = "board";
+         closeModal();
+         await refreshSnapshot();
+-        toast("Profile reset. Workspace data is unchanged.");
++        toast("Profile reset.");
+       }
+     } catch (error) {
+       toast(error.message, true);
+     } finally {
+-      if (button) button.disabled = false;
++      if (button && button.isConnected) button.disabled = false;
+     }
+   }
+ 
+   async function handleChange(event) {
+     const target = event.target;
+-    if (target.matches("[data-task-stage]")) {
+-      try {
+-        await call("move_task", { id: target.dataset.taskStage, stage: target.value });
+-        await refreshSnapshot();
+-      } catch (error) { toast(error.message, true); await refreshSnapshot().catch(() => {}); }
+-    } else if (target.matches("[data-task-assignee]")) {
++    if (!(target instanceof HTMLElement)) return;
++    if (target.matches("[data-task-assignee]")) {
++      target.disabled = true;
+       try {
+         await call("assign_task", { taskId: target.dataset.taskAssignee, assigneeId: target.value || null });
+         await refreshSnapshot();
+-      } catch (error) { toast(error.message, true); await refreshSnapshot().catch(() => {}); }
++      } catch (error) {
++        toast(error.message, true);
++        await refreshSnapshot().catch(() => {});
++      } finally { if (target.isConnected) target.disabled = false; }
+     }
+   }
+ 
++  function onDocumentPointerDown(event) {
++    if (!state.projectEditorOpen) return;
++    const target = event.target instanceof Element ? event.target : null;
++    if (target?.closest(".project-control-wrap")) return;
++    state.projectEditorOpen = false;
++    renderTopbar();
++  }
++
+   async function boot() {
+     if (!invoke) {
+-      $("#gate").classList.remove("hidden");
+-      $("#gate").innerHTML = `<div class="gate-card"><div class="gate-brand"><span class="brand-mark">${icon("brand", 19)}</span><span>Ascension Dreams</span></div><h1 class="gate-title">Native desktop runtime required</h1><p class="form-note">Launch this bundled UI through Tauri to access local SQLite and native IPC.</p></div>`;
++      $("#gate").classList.remove("is-hidden");
++      $("#gate").innerHTML = `<div class="gate-card"><div class="gate-brand"><span class="brand-mark">${icon("brand", 20)}</span><span>Ascension Dreams</span></div><div class="eyebrow">NATIVE DESKTOP APP</div><h1 class="gate-title">Open the desktop workspace</h1><p class="form-note">Launch this bundled UI through Tauri to access local SQLite and native actions.</p></div>`;
+       return;
+     }
+     if (listen) {
+       try {
+-        await listen("workspace_updated", (event) => {
+-          state.snapshot = event.payload;
+-          renderApp();
+-        });
+-      } catch (error) { toast(`Workspace event listener: ${error.message || error}`, true); }
++        await listen("workspace_updated", (event) => applySnapshot(event.payload, true));
++      } catch (error) { toast(`Workspace updates unavailable: ${error.message || error}`, true); }
+     }
+     try {
+-      state.snapshot = await call("get_snapshot");
+-      renderApp();
++      const snapshot = await call("get_snapshot");
++      applySnapshot(snapshot, false);
+     } catch (error) {
+-      $("#gate").classList.remove("hidden");
+-      $("#gate").innerHTML = `<div class="gate-card"><div class="gate-brand"><span class="brand-mark">${icon("brand", 19)}</span><span>Ascension Dreams</span></div><h1 class="gate-title">Workspace unavailable</h1><div class="form-note">${escapeHtml(error.message)}</div></div>`;
++      $("#gate").classList.remove("is-hidden");
++      $("#gate").innerHTML = `<div class="gate-card"><div class="brand-mark">${icon("brand", 20)}</div><div class="eyebrow">LOCAL WORKSPACE</div><h1 class="gate-title">Workspace unavailable</h1><p class="form-note">${escapeHtml(error.message)}</p></div>`;
+     }
+   }
+ 
+   document.addEventListener("click", handleClick);
+   document.addEventListener("submit", onSubmit);
+   document.addEventListener("change", handleChange);
++  document.addEventListener("pointerdown", onDocumentPointerDown);
+   document.addEventListener("keydown", (event) => {
+-    if (event.key === "Escape" && $("#modal-root .modal")) closeModal();
++    if (event.key === "Escape") {
++      if (state.modal) closeModal();
++      else if (state.drawerOpen) { state.drawerOpen = false; renderApp(); }
++      else if (state.projectEditorOpen) { state.projectEditorOpen = false; renderTopbar(); }
++    }
+   });
+   boot();
+ })();
+diff --git a/ui/charts.js b/ui/charts.js
+index c711e9e..fa337e7 100644
+--- a/ui/charts.js
++++ b/ui/charts.js
+@@ -1,85 +1,113 @@
+ (() => {
+-  const palette = ["#38BDF8", "#F59E0B", "#10B981", "#F43F5E", "#A78BFA", "#94A3B8"];
+-  let sequence = 0;
++  "use strict";
+ 
+-  function formatValue(value, unit = "") {
+-    const number = Number(value) || 0;
+-    const shown = number >= 100 ? Math.round(number).toString() : number.toFixed(number < 10 ? 1 : 0);
+-    return unit ? `${shown} ${unit}` : shown;
+-  }
++  const number = (value, fallback = 0) => {
++    const parsed = Number(value);
++    return Number.isFinite(parsed) ? parsed : fallback;
++  };
++  const escapeAttribute = (value) => String(value ?? "").replace(/[&<>"']/g, (character) => ({
++    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
++  })[character]);
++  const svgStart = (width, height, label, className = "") => `<svg width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" fill="none"${className ? ` class="${className}"` : ""} role="img" aria-label="${escapeAttribute(label)}" xmlns="http://www.w3.org/2000/svg">`;
+ 
+-  function lineChart(input, options = {}) {
+-    const width = 760;
+-    const height = 250;
+-    const pad = { top: 18, right: 20, bottom: 32, left: 54 };
+-    const plotWidth = width - pad.left - pad.right;
+-    const plotHeight = height - pad.top - pad.bottom;
+-    const raw = Array.isArray(input) ? input.slice(-24) : [];
+-    const values = raw.length ? raw.map((item) => Math.max(0, Number(item.value) || 0)) : Array(18).fill(0);
+-    const max = Math.max(1, ...values) * (values.every((value) => value === 0) ? 1 : 1.18);
+-    const baseline = pad.top + plotHeight;
+-    const x = (index) => pad.left + (values.length <= 1 ? 0 : index * plotWidth / (values.length - 1));
+-    const emptyBaseline = values.every((value) => value === 0);
+-    const y = (value) => emptyBaseline ? baseline - 1.4 : pad.top + plotHeight - Math.max(0, value) / max * plotHeight;
+-    const points = values.map((value, index) => [x(index), y(value)]);
+-    const path = points.map((point, index) => {
+-      if (index === 0) return `M ${point[0].toFixed(2)} ${point[1].toFixed(2)}`;
+-      const previous = points[index - 1];
+-      const control = (point[0] - previous[0]) * 0.42;
+-      return `C ${(previous[0] + control).toFixed(2)} ${previous[1].toFixed(2)}, ${(point[0] - control).toFixed(2)} ${point[1].toFixed(2)}, ${point[0].toFixed(2)} ${point[1].toFixed(2)}`;
+-    }).join(" ");
+-    const area = `${path} L ${points[points.length - 1][0].toFixed(2)} ${baseline.toFixed(2)} L ${points[0][0].toFixed(2)} ${baseline.toFixed(2)} Z`;
+-    const gradientId = `chart-fill-${++sequence}`;
+-    const unit = options.unit || "ms";
+-    const grid = Array.from({ length: 5 }, (_, index) => {
+-      const gy = pad.top + index * plotHeight / 4;
+-      const value = max * (1 - index / 4);
+-      return `<g><line x1="${pad.left}" y1="${gy}" x2="${width - pad.right}" y2="${gy}" class="chart-grid-line"/><text x="${pad.left - 10}" y="${gy + 4}" text-anchor="end" class="chart-axis-label">${formatValue(value, unit)}</text></g>`;
+-    }).join("");
+-    const xLabels = ["60m", "45m", "30m", "15m", "now"].map((label, index) => {
+-      const lx = pad.left + index * plotWidth / 4;
+-      return `<text x="${lx}" y="${height - 7}" text-anchor="${index === 0 ? "start" : index === 4 ? "end" : "middle"}" class="chart-axis-label">${label}</text>`;
+-    }).join("");
+-    return `<svg class="line-chart" viewBox="0 0 ${width} ${height}" role="img" aria-label="${options.label || "Telemetry line chart"}" preserveAspectRatio="none">
+-      <defs><linearGradient id="${gradientId}" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#38BDF8" stop-opacity=".22"/><stop offset="100%" stop-color="#38BDF8" stop-opacity=".015"/></linearGradient></defs>
+-      ${grid}<line x1="${pad.left}" y1="${baseline}" x2="${width - pad.right}" y2="${baseline}" class="chart-zero-axis"/>
+-      <path d="${area}" fill="url(#${gradientId})"/><path d="${path}" class="chart-series"/>
+-      ${points.length && values.some((value) => value > 0) ? `<circle cx="${points[points.length - 1][0]}" cy="${points[points.length - 1][1]}" r="3.4" class="chart-point"/>` : ""}
+-      ${xLabels}
+-    </svg>`;
++  function sparkline(values, options = {}) {
++    const width = 176;
++    const height = 36;
++    const inset = 3;
++    const data = (values || []).map((value) => number(value)).slice(-32);
++    const color = options.color || "#38BDF8";
++    const title = options.label || "Recent activity sparkline";
++    if (!data.length || data.every((value) => value === 0)) {
++      return `${svgStart(width, height, title, "sparkline-svg")}<path d="M${inset} ${height - 4}H${width - inset}" stroke="#252A36" stroke-width="1.5" stroke-linecap="round"/><path d="M${inset} ${height - 4}H${Math.round(width * 0.63)}" stroke="${escapeAttribute(color)}" stroke-opacity=".35" stroke-width="1.5" stroke-linecap="round"/></svg>`;
++    }
++    const min = Math.min(...data);
++    const max = Math.max(...data);
++    const span = Math.max(1, max - min);
++    const coords = data.map((value, index) => {
++      const x = inset + index * (width - inset * 2) / Math.max(1, data.length - 1);
++      const y = height - 5 - (value - min) / span * (height - 12);
++      return [x, y];
++    });
++    const points = coords.map(([x, y]) => `${x.toFixed(2)},${y.toFixed(2)}`).join(" ");
++    const area = `${coords[0][0].toFixed(2)},${height - 2} ${points} ${coords[coords.length - 1][0].toFixed(2)},${height - 2}`;
++    return `${svgStart(width, height, title, "sparkline-svg")}<polygon points="${area}" fill="${escapeAttribute(color)}" fill-opacity=".08"/><polyline points="${points}" stroke="${escapeAttribute(color)}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+   }
+ 
+-  function donutChart(entries, options = {}) {
+-    const values = (Array.isArray(entries) ? entries : []).map((entry) => ({
+-      label: String(entry.label || "Other"),
+-      value: Math.max(0, Number(entry.value) || 0),
+-      color: entry.color || palette[0],
+-    }));
+-    const total = values.reduce((sum, entry) => sum + entry.value, 0);
+-    const radius = 61;
++  function donutChart(items, options = {}) {
++    const width = 154;
++    const height = 154;
++    const cx = 77;
++    const cy = 77;
++    const radius = 55;
++    const strokeWidth = 12;
+     const circumference = 2 * Math.PI * radius;
++    const normalized = (items || []).map((item) => ({
++      label: String(item.label || "Unassigned"),
++      value: Math.max(0, number(item.value)),
++      color: item.color || "#64748B",
++    }));
++    const total = normalized.reduce((sum, item) => sum + item.value, 0);
++    const label = options.label || "Distribution chart";
+     let offset = 0;
+-    const segments = total > 0 ? values.filter((entry) => entry.value > 0).map((entry) => {
+-      const length = entry.value / total * circumference;
+-      const segment = `<circle cx="100" cy="100" r="${radius}" fill="none" stroke="${entry.color}" stroke-width="15" stroke-dasharray="${Math.max(0, length - 1.5)} ${circumference}" stroke-dashoffset="${-offset}" transform="rotate(-90 100 100)" class="donut-segment"/>`;
++    const segments = total > 0 ? normalized.filter((item) => item.value > 0).map((item) => {
++      const length = circumference * item.value / total;
++      const element = `<circle cx="${cx}" cy="${cy}" r="${radius}" fill="none" stroke="${escapeAttribute(item.color)}" stroke-width="${strokeWidth}" stroke-dasharray="${length.toFixed(3)} ${(circumference - length).toFixed(3)}" stroke-dashoffset="${(-offset).toFixed(3)}" stroke-linecap="butt" transform="rotate(-90 ${cx} ${cy})"><title>${escapeAttribute(item.label)}: ${item.value}</title></circle>`;
+       offset += length;
+-      return segment;
+-    }).join("") : `<circle cx="100" cy="100" r="${radius}" fill="none" stroke="#1E2433" stroke-width="15"/>`;
+-    const center = options.center === undefined ? total : options.center;
+-    const legend = values.map((entry) => {
+-      const percent = total > 0 ? Math.round(entry.value / total * 100) : 0;
+-      return `<div class="donut-legend-item"><span class="legend-swatch" style="--swatch:${entry.color}"></span><span class="legend-name">${escapeHtml(entry.label)}</span><span class="legend-value">${entry.value}</span><span class="legend-percent">${percent}%</span></div>`;
+-    }).join("");
+-    return `<div class="donut-wrap"><svg class="donut-chart" viewBox="0 0 200 200" role="img" aria-label="${options.label || "Breakdown chart"}">
+-      <circle cx="100" cy="100" r="${radius}" fill="none" stroke="#1E2433" stroke-width="15"/>
+-      ${segments}<text x="100" y="96" text-anchor="middle" class="donut-center-value">${escapeHtml(String(center))}</text>
+-      <text x="100" y="118" text-anchor="middle" class="donut-center-label">${escapeHtml(options.centerLabel || "TOTAL")}</text>
+-    </svg><div class="donut-legend">${legend}</div></div>`;
++      return element;
++    }).join("") : `<circle cx="${cx}" cy="${cy}" r="${radius}" fill="none" stroke="#252A36" stroke-width="${strokeWidth}" stroke-dasharray="${(circumference * 0.76).toFixed(3)} ${(circumference * 0.24).toFixed(3)}" stroke-linecap="round" transform="rotate(-90 ${cx} ${cy})"/>`;
++    const centerLabel = total > 0 ? `<text x="${cx}" y="74" text-anchor="middle" fill="#E8EDF5" font-size="24" font-weight="650">${total}</text><text x="${cx}" y="94" text-anchor="middle" fill="#777F8F" font-size="9" letter-spacing="1.5">TOTAL</text>`
++      : `<text x="${cx}" y="74" text-anchor="middle" fill="#E8EDF5" font-size="22" font-weight="600">0</text><text x="${cx}" y="94" text-anchor="middle" fill="#777F8F" font-size="9" letter-spacing="1.2">NO DATA</text>`;
++    const legend = normalized.length ? normalized.map((item) => `<div class="chart-legend-row"><span class="legend-label"><i style="--legend-color:${escapeAttribute(item.color)}"></i><span>${escapeAttribute(item.label)}</span></span><span class="legend-value">${item.value}</span></div>`).join("") : `<div class="chart-legend-empty">No categories yet</div>`;
++    return `<div class="donut-layout"><div class="donut-visual">${svgStart(width, height, label, "donut-svg")}${segments}${centerLabel}</svg></div><div class="chart-legend">${legend}</div></div>`;
+   }
+ 
+-  function escapeHtml(value) {
+-    return String(value).replace(/[&<>"']/g, (character) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[character]);
++  function lineChart(points, options = {}) {
++    const width = 960;
++    const height = 220;
++    const padding = { left: 48, right: 18, top: 18, bottom: 34 };
++    const plotWidth = width - padding.left - padding.right;
++    const plotHeight = height - padding.top - padding.bottom;
++    const color = options.color || "#38BDF8";
++    const unit = options.unit || "ms";
++    const label = options.label || "Telemetry history";
++    const data = (points || []).map((point) => ({
++      x: new Date(point.sampled_at).getTime(),
++      y: number(point.value, NaN),
++    })).filter((point) => Number.isFinite(point.x) && Number.isFinite(point.y)).slice(-120);
++    const horizontalLines = Array.from({ length: 4 }, (_, index) => {
++      const y = padding.top + index * plotHeight / 3;
++      return `<line x1="${padding.left}" y1="${y.toFixed(2)}" x2="${(width - padding.right).toFixed(2)}" y2="${y.toFixed(2)}" stroke="#252A36" stroke-width="1"/><text x="${padding.left - 9}" y="${(y + 3).toFixed(2)}" text-anchor="end" fill="#6F7788" font-size="10">${index === 0 ? "MAX" : index === 3 ? "0" : ""}</text>`;
++    }).join("");
++    const timeLabels = ["60m", "45m", "30m", "15m", "now"].map((tick, index) => {
++      const x = padding.left + index * plotWidth / 4;
++      return `<text x="${x.toFixed(2)}" y="${height - 9}" text-anchor="${index === 0 ? "start" : index === 4 ? "end" : "middle"}" fill="#6F7788" font-size="10">${tick}</text>`;
++    }).join("");
++    let graph = `<path d="M${padding.left} ${padding.top + plotHeight}H${width - padding.right}" stroke="#343A48" stroke-width="1.2" stroke-dasharray="4 5"/>`;
++    let empty = `<g class="chart-empty-state"><circle cx="${width / 2}" cy="${padding.top + 58}" r="18" fill="#11141C" stroke="#262C39"/><path d="M${width / 2 - 8} ${padding.top + 58}h16M${width / 2} ${padding.top + 50}v16" stroke="#687385" stroke-width="1.5" stroke-linecap="round"/><text x="${width / 2}" y="${padding.top + 91}" text-anchor="middle" fill="#949BAB" font-size="12" font-weight="550">Waiting for telemetry</text><text x="${width / 2}" y="${padding.top + 109}" text-anchor="middle" fill="#636C7C" font-size="10">Real provider activity will draw this chart</text></g>`;
++    if (data.length) {
++      const minX = Math.min(...data.map((point) => point.x));
++      const maxX = Math.max(...data.map((point) => point.x));
++      const minY = Math.min(0, ...data.map((point) => point.y));
++      const rawMaxY = Math.max(...data.map((point) => point.y));
++      const maxY = rawMaxY <= minY ? minY + 1 : rawMaxY * 1.12;
++      const spanX = maxX === minX ? 1 : maxX - minX;
++      const spanY = Math.max(1, maxY - minY);
++      const coords = data.map((point) => ({
++        x: padding.left + (point.x - minX) / spanX * plotWidth,
++        y: padding.top + plotHeight - (point.y - minY) / spanY * plotHeight,
++        value: point.y,
++        time: point.x,
++      }));
++      const polyline = coords.map((point) => `${point.x.toFixed(2)},${point.y.toFixed(2)}`).join(" ");
++      const baseY = padding.top + plotHeight;
++      const safeAreaPoints = `${coords[0].x.toFixed(2)},${baseY} ${polyline} ${coords[coords.length - 1].x.toFixed(2)},${baseY}`;
++      const last = coords[coords.length - 1];
++      const marker = `<circle cx="${last.x.toFixed(2)}" cy="${last.y.toFixed(2)}" r="4" fill="${escapeAttribute(color)}" stroke="#0B0D12" stroke-width="2"><title>${last.value.toFixed(1)} ${escapeAttribute(unit)} at ${new Date(last.time).toLocaleTimeString()}</title></circle>`;
++      graph = `<polygon points="${safeAreaPoints}" fill="${escapeAttribute(color)}" fill-opacity=".12"/><polyline points="${polyline}" stroke="${escapeAttribute(color)}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>${marker}<text x="${width - padding.right}" y="${padding.top - 5}" text-anchor="end" fill="#A4ADBC" font-size="10">${maxY.toFixed(0)} ${escapeAttribute(unit)}</text>`;
++      empty = "";
++    }
++    return `<div class="line-chart-wrap">${svgStart(width, height, label, "line-chart-svg")}${horizontalLines}${graph}${timeLabels}${empty}</svg></div>`;
+   }
+ 
+-  window.AscensionCharts = { lineChart, donutChart, palette };
++  window.AscensionCharts = { sparkline, donutChart, lineChart };
+ })();
