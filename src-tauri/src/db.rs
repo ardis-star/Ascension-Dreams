@@ -2,8 +2,9 @@ use anyhow::{anyhow, Context, Result};
 use pbkdf2::pbkdf2_hmac;
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 use sha2::Sha256;
-use std::{path::{Path, PathBuf}, sync::{Arc, Mutex, MutexGuard}, time::Duration};
+use std::{collections::{HashMap, HashSet}, path::{Path, PathBuf}, sync::{Arc, Mutex, MutexGuard}, time::Duration};
 use uuid::Uuid;
 
 const SCHEMA: &str = r#"
@@ -22,7 +23,18 @@ CREATE TABLE IF NOT EXISTS api_keys (
     model_name      TEXT NOT NULL DEFAULT '',
     base_url        TEXT NOT NULL DEFAULT '',
     enabled         INTEGER NOT NULL DEFAULT 1,
+    key_fingerprint TEXT NOT NULL DEFAULT '',
+    masked_key      TEXT NOT NULL DEFAULT '****',
+    pool_order      INTEGER NOT NULL DEFAULT 0,
     created_at      TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);
+
+CREATE TABLE IF NOT EXISTS api_key_routes (
+    key_id          TEXT NOT NULL REFERENCES api_keys(id) ON DELETE CASCADE,
+    routing_alias   TEXT NOT NULL,
+    model_name      TEXT NOT NULL DEFAULT '',
+    route_priority  INTEGER NOT NULL DEFAULT 100,
+    PRIMARY KEY (key_id, routing_alias)
 );
 
 CREATE TABLE IF NOT EXISTS agent_configs (
@@ -51,6 +63,7 @@ CREATE TABLE IF NOT EXISTS todo_queue (
     allowed_files   TEXT NOT NULL DEFAULT '[]',
     kind            TEXT NOT NULL DEFAULT 'task',
     result          TEXT NOT NULL DEFAULT '',
+    retry_count     INTEGER NOT NULL DEFAULT 0,
     created_at      TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
     updated_at      TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
 );
@@ -162,10 +175,36 @@ CREATE TABLE IF NOT EXISTS user_account (
 
 "#;
 
+const IMPORTED_POOL_ALIAS: &str = "__imported_pool__";
+const MAX_IMPORTED_KEYS: usize = 4096;
+const MAX_IMPORT_TEXT_BYTES: usize = 4 * 1024 * 1024;
+const AUTO_WIRE_ROLES: &[&str] = &[
+    "Product Lead",
+    "Backend Dev",
+    "QA Functional",
+    "Red Recon",
+    "Blue WAF",
+    "Ops Manager",
+];
+
+#[derive(Clone, Debug, Default)]
+pub struct KeyImportReport {
+    pub imported: usize,
+    pub duplicates: usize,
+    pub wired_agents: usize,
+}
+
+struct ImportedKey {
+    provider: String,
+    base_url: String,
+    secret: String,
+}
+
 #[derive(Clone)]
 pub struct Database {
     connection: Arc<Mutex<Connection>>,
     path: PathBuf,
+    vault: Arc<crate::vault::Vault>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -306,6 +345,7 @@ pub struct Task {
     pub allowed_files: Vec<String>,
     pub locked_files: Vec<String>,
     pub result: String,
+    pub retry_count: i64,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -424,8 +464,11 @@ pub struct StoredCredential {
     pub provider: String,
     pub model: String,
     pub routing_alias: String,
+    pub agent_alias: String,
     pub base_url: String,
     pub secret: String,
+    pub is_primary: bool,
+    pub matches_agent_alias: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -450,6 +493,12 @@ impl Database {
         connection.busy_timeout(Duration::from_secs(5))?;
         connection.execute_batch(SCHEMA)?;
         migrate(&mut connection)?;
+        let encrypted_material_exists: bool = connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM api_keys WHERE key_material LIKE 'enc_v1:%')",
+            [], |row| row.get(0),
+        )?;
+        let vault = Arc::new(crate::vault::Vault::open(encrypted_material_exists)?);
+        migrate_api_key_material(&mut connection, &vault)?;
 
         let initial_project = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
         let initial_project = initial_project.to_string_lossy().into_owned();
@@ -467,7 +516,7 @@ impl Database {
         )?;
         migrate_legacy_agents(&mut connection)?;
         remove_legacy_demo_rows(&connection)?;
-        recover_interrupted_runs(&mut connection)?;
+        recover_interrupted_runs_in_connection(&mut connection)?;
 
         restrict_database_file(&path)?;
         let mut wal_path = path.as_os_str().to_os_string();
@@ -477,7 +526,7 @@ impl Database {
         shm_path.push("-shm");
         restrict_existing_database_file(&PathBuf::from(shm_path))?;
 
-        let database = Self { connection: Arc::new(Mutex::new(connection)), path };
+        let database = Self { connection: Arc::new(Mutex::new(connection)), path, vault };
         database.assign_waiting_tasks()?;
         Ok(database)
     }
@@ -566,6 +615,20 @@ impl Database {
         self.connection.lock().map_err(|_| anyhow!("SQLite connection lock poisoned"))
     }
 
+    /// A connection-local SQLite change counter used to avoid emitting redundant
+    /// workspace snapshots. It does not add or alter any persisted schema.
+    pub fn mutation_marker(&self) -> Result<i64> {
+        let connection = self.lock()?;
+        Ok(connection.query_row("SELECT total_changes()", [], |row| row.get(0))?)
+    }
+
+    /// Reconcile stale in-progress runs before a worker starts. Repeated calls are
+    /// safe because only rows still marked running/in_progress are changed.
+    pub fn recover_interrupted_runs(&self) -> Result<usize> {
+        let mut connection = self.lock()?;
+        recover_interrupted_runs_in_connection(&mut connection)
+    }
+
     pub fn snapshot(&self) -> Result<WorkspaceSnapshot> {
         let connection = self.lock()?;
         let (project_path, target_url, is_running): (String, String, i64) = connection.query_row(
@@ -589,19 +652,145 @@ impl Database {
         })
     }
 
+    pub fn import_startup_key_file(&self) -> Result<Option<KeyImportReport>> {
+        let path = crate::vault::key_import_file()?;
+        match std::fs::symlink_metadata(&path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error).with_context(|| format!("inspect startup key import file {}", path.display())),
+            Ok(_) => {}
+        }
+        let raw_text = crate::vault::read_import_file(&path)?;
+        let report = self.bulk_import_keys(&raw_text)?;
+        crate::vault::secure_overwrite_and_delete(&path)?;
+        Ok(Some(report))
+    }
+
+    pub fn bulk_import_keys(&self, raw_text: &str) -> Result<KeyImportReport> {
+        if raw_text.len() > MAX_IMPORT_TEXT_BYTES {
+            return Err(anyhow!("API-key import exceeds the 4 MiB limit"));
+        }
+        let imported = parse_imported_keys(raw_text)?;
+        if imported.len() > MAX_IMPORTED_KEYS {
+            return Err(anyhow!("API-key import contains more than {MAX_IMPORTED_KEYS} entries"));
+        }
+        let mut prepared = Vec::with_capacity(imported.len());
+        for key in imported {
+            let material = format!("{}\0{}\0{}", key.provider, key.base_url, key.secret);
+            let fingerprint = self.vault.fingerprint(&material);
+            let encrypted_material = self.vault.encrypt(&key.secret)?;
+            prepared.push((key, encrypted_material, fingerprint));
+        }
+
+        let mut report = KeyImportReport::default();
+        let mut connection = self.lock()?;
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut fingerprints = {
+            let mut statement = transaction.prepare("SELECT key_fingerprint FROM api_keys WHERE routing_alias = ?1 AND trim(key_fingerprint) <> ''")?;
+            let rows = statement.query_map([IMPORTED_POOL_ALIAS], |row| row.get::<_, String>(0))?;
+            rows.collect::<rusqlite::Result<HashSet<_>>>()?
+        };
+        let mut next_order: i64 = transaction.query_row(
+            "SELECT COALESCE(MAX(pool_order), -1) + 1 FROM api_keys WHERE routing_alias = ?1",
+            [IMPORTED_POOL_ALIAS], |row| row.get(0),
+        )?;
+        let mut provider_counts = HashMap::<String, usize>::new();
+
+        for (key, encrypted_material, fingerprint) in prepared {
+            if !fingerprints.insert(fingerprint.clone()) {
+                report.duplicates += 1;
+                continue;
+            }
+            let provider_count = provider_counts.entry(key.provider.clone()).or_insert(0);
+            *provider_count += 1;
+            let key_id = Uuid::new_v4().to_string();
+            let label = format!("Imported {} key #{}", key.provider, *provider_count);
+            transaction.execute(
+                "INSERT INTO api_keys (id, provider, label, key_material, model_alias, routing_alias, model_name, base_url, enabled, key_fingerprint, masked_key, pool_order)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?5, '', ?6, 1, ?7, ?8, ?9)",
+                params![
+                    key_id,
+                    key.provider,
+                    label,
+                    encrypted_material,
+                    IMPORTED_POOL_ALIAS,
+                    key.base_url,
+                    fingerprint,
+                    mask_secret(&key.secret),
+                    next_order,
+                ],
+            )?;
+            for preset in AGENT_PRESETS {
+                transaction.execute(
+                    "INSERT OR IGNORE INTO api_key_routes (key_id, routing_alias, model_name, route_priority) VALUES (?1, ?2, ?3, ?4)",
+                    params![
+                        key_id,
+                        preset.model_alias,
+                        crate::router::fallback_model_for_role(&key.provider, preset.role),
+                        crate::router::import_route_priority(&key.provider, preset.role),
+                    ],
+                )?;
+            }
+            next_order += 1;
+            report.imported += 1;
+        }
+
+        // Ensure every imported pool credential has a route for every supported
+        // agent alias, including rows created by an earlier version of the app.
+        let pool_keys = {
+            let mut statement = transaction.prepare(
+                "SELECT id, provider FROM api_keys WHERE routing_alias = ?1 AND enabled = 1 ORDER BY pool_order, created_at, id",
+            )?;
+            let rows = statement.query_map([IMPORTED_POOL_ALIAS], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        for (key_id, provider) in &pool_keys {
+            for preset in AGENT_PRESETS {
+                transaction.execute(
+                    "INSERT OR IGNORE INTO api_key_routes (key_id, routing_alias, model_name, route_priority) VALUES (?1, ?2, ?3, ?4)",
+                    params![
+                        key_id,
+                        preset.model_alias,
+                        crate::router::fallback_model_for_role(provider, preset.role),
+                        crate::router::import_route_priority(provider, preset.role),
+                    ],
+                )?;
+            }
+        }
+
+        if !pool_keys.is_empty() {
+            report.wired_agents = auto_wire_imported_agents(&transaction)?;
+        }
+        transaction.commit()?;
+        drop(connection);
+        self.assign_waiting_tasks()?;
+        Ok(report)
+    }
+
     pub fn add_agent(&self, name: &str, role: &str, provider: &str, model: &str, base_url: &str, secret: &str) -> Result<String> {
         let preset = agent_preset(role).ok_or_else(|| anyhow!("Select one of the supported agent role presets"))?;
         let name = if name.trim().is_empty() { suggested_agent_name(role) } else { name.trim().to_owned() };
         let id = Uuid::new_v4().to_string();
         let key_id = Uuid::new_v4().to_string();
         let routing_alias = preset.model_alias;
-        let base_url = if base_url.trim().is_empty() { provider_base_url(provider) } else { base_url.trim_end_matches('/').to_owned() };
+        let secret = secret.trim();
+        if secret.len() < 8 { return Err(anyhow!("API key must contain at least 8 characters")); }
+        let base_url = if provider == "Gemini" {
+            provider_base_url(provider)
+        } else if base_url.trim().is_empty() {
+            provider_base_url(provider)
+        } else {
+            base_url.trim_end_matches('/').to_owned()
+        };
+        let key_material = self.vault.encrypt(secret)?;
+        let fingerprint = self.vault.fingerprint(&format!("{provider}\0{base_url}\0{secret}"));
+        let masked_key = mask_secret(secret);
         {
             let mut connection = self.lock()?;
             let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
             transaction.execute(
-                "INSERT INTO api_keys (id, provider, label, key_material, model_alias, routing_alias, model_name, base_url, enabled) VALUES (?1, ?2, ?3, ?4, ?5, ?5, ?6, ?7, 1)",
-                params![key_id, provider, name, secret, routing_alias, model, base_url],
+                "INSERT INTO api_keys (id, provider, label, key_material, model_alias, routing_alias, model_name, base_url, enabled, key_fingerprint, masked_key)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?5, ?6, ?7, 1, ?8, ?9)",
+                params![key_id, provider, name, key_material, routing_alias, model, base_url, fingerprint, masked_key],
             )?;
             transaction.execute(
                 "INSERT INTO agent_configs (id, name, role, team, model_alias, api_key_id, state, prompt, can_write, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'ready', ?7, ?8, strftime('%Y-%m-%dT%H:%M:%fZ','now'))",
@@ -617,15 +806,33 @@ impl Database {
         let mut connection = self.lock()?;
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let pending = {
-            let mut statement = transaction.prepare("SELECT id, stage FROM todo_queue WHERE status = 'queued' AND assignee_id IS NULL ORDER BY created_at ASC")?;
+            let mut statement = transaction.prepare(
+                "SELECT t.id, t.stage FROM todo_queue t
+                 LEFT JOIN agent_configs a ON a.id = t.assignee_id
+                 LEFT JOIN api_keys k ON k.id = a.api_key_id
+                 WHERE t.status = 'queued' AND (
+                     t.assignee_id IS NULL OR k.id IS NULL OR k.enabled <> 1 OR NOT (
+                         (t.stage = 'plan' AND a.team IN ('operations','architecture','product','security')) OR
+                         (t.stage = 'dev' AND a.team = 'development' AND a.can_write = 1) OR
+                         (t.stage = 'qa' AND a.team = 'qa') OR
+                         (t.stage = 'red-team' AND a.team = 'red') OR
+                         (t.stage = 'blue-team' AND a.team = 'blue' AND a.can_write = 1)
+                     )
+                 ) ORDER BY t.created_at ASC",
+            )?;
             let rows = statement.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?;
             rows.collect::<rusqlite::Result<Vec<_>>>()?
         };
         for (task_id, stage) in pending {
             if let Some((agent_id, agent_name)) = available_agent_for_stage(&transaction, &stage)? {
                 transaction.execute(
-                    "UPDATE todo_queue SET assignee_id = ?2, assignee = ?3, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?1 AND assignee_id IS NULL",
+                    "UPDATE todo_queue SET assignee_id = ?2, assignee = ?3, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?1 AND status = 'queued'",
                     params![task_id, agent_id, agent_name],
+                )?;
+            } else {
+                transaction.execute(
+                    "UPDATE todo_queue SET assignee_id = NULL, assignee = '', updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?1 AND status = 'queued'",
+                    [task_id],
                 )?;
             }
         }
@@ -645,6 +852,12 @@ impl Database {
         let key_id: Option<String> = transaction.query_row(
             "SELECT api_key_id FROM agent_configs WHERE id = ?1", [id], |row| row.get(0),
         ).optional()?.flatten();
+        let key_is_imported_pool = if let Some(key_id) = key_id.as_deref() {
+            transaction.query_row(
+                "SELECT COALESCE((SELECT routing_alias = ?2 FROM api_keys WHERE id = ?1), 0)",
+                params![key_id, IMPORTED_POOL_ALIAS], |row| row.get::<_, i64>(0),
+            )? != 0
+        } else { false };
         transaction.execute(
             "UPDATE todo_queue SET assignee_id = NULL, assignee = '', locked_files = '[]', status = CASE WHEN status = 'in_progress' THEN 'queued' ELSE status END, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE assignee_id = ?1",
             [id],
@@ -652,7 +865,7 @@ impl Database {
         transaction.execute("DELETE FROM locked_files WHERE agent_id = ?1", [id])?;
         transaction.execute("DELETE FROM agent_memory WHERE agent_id = ?1", [id])?;
         transaction.execute("DELETE FROM agent_configs WHERE id = ?1", [id])?;
-        if let Some(key_id) = key_id {
+        if let Some(key_id) = key_id.filter(|_| !key_is_imported_pool) {
             transaction.execute("DELETE FROM api_keys WHERE id = ?1 AND NOT EXISTS (SELECT 1 FROM agent_configs WHERE api_key_id = ?1)", [&key_id])?;
         }
         transaction.commit()?;
@@ -683,20 +896,59 @@ impl Database {
         let mut connection = self.lock()?;
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let assignee = if let Some(agent_id) = assignee_id {
-            Some(transaction.query_row(
-                "SELECT a.id, a.name FROM agent_configs a JOIN api_keys k ON k.id = a.api_key_id WHERE a.id = ?1 AND k.enabled = 1",
-                [agent_id], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
-            ).optional()?.ok_or_else(|| anyhow!("Assigned agent is missing an enabled API key"))?)
+            let (id, name, team, can_write) = transaction.query_row(
+                "SELECT a.id, a.name, a.team, a.can_write FROM agent_configs a JOIN api_keys k ON k.id = a.api_key_id WHERE a.id = ?1 AND k.enabled = 1",
+                [agent_id], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?, row.get::<_, i64>(3)? != 0)),
+            ).optional()?.ok_or_else(|| anyhow!("Assigned agent is missing an enabled API key"))?;
+            if !agent_supports_stage(&team, can_write, stage) {
+                return Err(anyhow!("Assigned agent is not authorized for the requested task stage"));
+            }
+            Some((id, name))
         } else {
             available_agent_for_stage(&transaction, stage)?
         };
         let (assignee_id, assignee_name) = assignee.map(|(id, name)| (Some(id), name)).unwrap_or((None, String::new()));
         transaction.execute(
-            "INSERT INTO todo_queue (id, title, description, stage, priority, status, assignee, assignee_id, allowed_files, locked_files) VALUES (?1, ?2, ?3, ?4, ?5, 'queued', ?6, ?7, ?8, '[]')",
-            params![id, title, description, stage, priority, assignee_name, assignee_id, allowed_json],
+            "INSERT INTO todo_queue (id, title, description, stage, priority, status, assignee, assignee_id, allowed_files, locked_files) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, '[]')",
+            params![id, title, description, stage, priority, if stage == "shipped" { "done" } else { "queued" }, assignee_name, assignee_id, allowed_json],
         )?;
         transaction.commit()?;
         Ok(id)
+    }
+
+    pub fn link_skill_tasks(&self, plan_task_id: &str, dev_task_id: &str, skill_path: &str) -> Result<()> {
+        if plan_task_id == dev_task_id { return Err(anyhow!("Plan and Dev cards must be separate tasks")); }
+        if !skill_path.starts_with(".ascension/skills/") || !skill_path.ends_with(".md") {
+            return Err(anyhow!("Invalid Goose skill path"));
+        }
+        let mut connection = self.lock()?;
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let (plan_stage, mut plan_description): (String, String) = transaction.query_row(
+            "SELECT stage, description FROM todo_queue WHERE id = ?1", [plan_task_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        ).optional()?.ok_or_else(|| anyhow!("Plan task no longer exists"))?;
+        let (dev_stage, mut dev_description): (String, String) = transaction.query_row(
+            "SELECT stage, description FROM todo_queue WHERE id = ?1", [dev_task_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        ).optional()?.ok_or_else(|| anyhow!("Dev task no longer exists"))?;
+        if plan_stage != "plan" || dev_stage != "dev" {
+            return Err(anyhow!("Goose skill cards must contain one Plan task and one Dev task"));
+        }
+        if !plan_description.contains(skill_path) || !dev_description.contains(skill_path) {
+            return Err(anyhow!("Both linked cards must reference the Goose skill path"));
+        }
+        append_task_link(&mut plan_description, &format!("Related Dev task: {dev_task_id}"))?;
+        append_task_link(&mut dev_description, &format!("Related Plan task: {plan_task_id}"))?;
+        transaction.execute(
+            "UPDATE todo_queue SET description = ?2, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?1",
+            params![plan_task_id, plan_description],
+        )?;
+        transaction.execute(
+            "UPDATE todo_queue SET description = ?2, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?1",
+            params![dev_task_id, dev_description],
+        )?;
+        transaction.commit()?;
+        Ok(())
     }
 
     pub fn move_task(&self, task_id: &str, stage: &str) -> Result<()> {
@@ -718,6 +970,23 @@ impl Database {
         Ok(())
     }
 
+    pub fn reprioritize_task(&self, task_id: &str, priority: &str) -> Result<bool> {
+        if !["P0", "P1", "P2", "P3"].iter().any(|candidate| *candidate == priority) {
+            return Err(anyhow!("Invalid task priority"));
+        }
+        let changed = self.lock()?.execute(
+            "UPDATE todo_queue SET priority = ?2, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?1 AND priority <> ?2",
+            params![task_id, priority],
+        )?;
+        if changed == 0 {
+            let exists: bool = self.lock()?.query_row(
+                "SELECT EXISTS(SELECT 1 FROM todo_queue WHERE id = ?1)", [task_id], |row| row.get(0),
+            )?;
+            if !exists { return Err(anyhow!("Task no longer exists")); }
+        }
+        Ok(changed > 0)
+    }
+
     pub fn assign_task(&self, task_id: &str, assignee_id: Option<&str>) -> Result<()> {
         let mut connection = self.lock()?;
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -728,10 +997,13 @@ impl Database {
         let stage: String = transaction.query_row("SELECT stage FROM todo_queue WHERE id = ?1", [task_id], |row| row.get(0))
             .optional()?.ok_or_else(|| anyhow!("Task no longer exists"))?;
         let assignee = if let Some(id) = assignee_id {
-            let name = transaction.query_row(
-                "SELECT a.name FROM agent_configs a JOIN api_keys k ON k.id = a.api_key_id WHERE a.id = ?1 AND k.enabled = 1",
-                [id], |row| row.get::<_, String>(0),
+            let (name, team, can_write) = transaction.query_row(
+                "SELECT a.name, a.team, a.can_write FROM agent_configs a JOIN api_keys k ON k.id = a.api_key_id WHERE a.id = ?1 AND k.enabled = 1",
+                [id], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, i64>(2)? != 0)),
             ).optional()?.ok_or_else(|| anyhow!("Agent is missing an enabled API key"))?;
+            if !agent_supports_stage(&team, can_write, &stage) {
+                return Err(anyhow!("Assigned agent is not authorized for the requested task stage"));
+            }
             Some((id.to_owned(), name))
         } else {
             available_agent_for_stage(&transaction, &stage)?
@@ -767,7 +1039,7 @@ impl Database {
         let assignee = available_agent_for_stage(&transaction, &stage)?;
         let (assignee_id, assignee_name) = assignee.map(|(id, name)| (Some(id), name)).unwrap_or((None, String::new()));
         transaction.execute(
-            "UPDATE todo_queue SET status = 'queued', result = '', assignee_id = ?2, assignee = ?3, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?1",
+            "UPDATE todo_queue SET status = 'queued', result = '', retry_count = 0, assignee_id = ?2, assignee = ?3, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?1",
             params![task_id, assignee_id, assignee_name],
         )?;
         transaction.commit()?;
@@ -846,17 +1118,23 @@ impl Database {
         )?;
         if running == 0 || project_path.trim().is_empty() { transaction.commit()?; return Ok(None); }
         let row = transaction.query_row(
-            "SELECT t.id, t.title, t.description, t.stage, t.priority, t.status, t.assignee_id, t.assignee, t.allowed_files, t.locked_files, t.result, t.created_at, t.updated_at, a.id, a.name, a.role, a.team, a.api_key_id, a.prompt, a.can_write, a.model_alias, k.provider, k.model_name
+            "SELECT t.id, t.title, t.description, t.stage, t.priority, t.status, t.assignee_id, t.assignee, t.allowed_files, t.locked_files, t.result, t.created_at, t.updated_at, t.retry_count, a.id, a.name, a.role, a.team, a.api_key_id, a.prompt, a.can_write, a.model_alias, k.provider, k.model_name
              FROM todo_queue t JOIN agent_configs a ON a.id = t.assignee_id JOIN api_keys k ON k.id = a.api_key_id
-             WHERE t.status = 'queued' AND k.enabled = 1
+             WHERE t.status = 'queued' AND k.enabled = 1 AND (
+                 (t.stage = 'plan' AND a.team IN ('operations','architecture','product','security')) OR
+                 (t.stage = 'dev' AND a.team = 'development' AND a.can_write = 1) OR
+                 (t.stage = 'qa' AND a.team = 'qa') OR
+                 (t.stage = 'red-team' AND a.team = 'red') OR
+                 (t.stage = 'blue-team' AND a.team = 'blue' AND a.can_write = 1)
+             )
              ORDER BY CASE t.priority WHEN 'P0' THEN 0 WHEN 'P1' THEN 1 WHEN 'P2' THEN 2 ELSE 3 END, t.created_at ASC LIMIT 1",
             [],
             |row| {
                 let allowed: String = row.get(8)?;
                 let locked: String = row.get(9)?;
                 Ok((
-                    Task { id: row.get(0)?, title: row.get(1)?, description: row.get(2)?, stage: row.get(3)?, priority: row.get(4)?, status: row.get(5)?, assignee_id: row.get(6)?, assignee: row.get(7)?, allowed_files: parse_string_vec(&allowed), locked_files: parse_string_vec(&locked), result: row.get(10)?, created_at: row.get(11)?, updated_at: row.get(12)? },
-                    Agent { id: row.get(13)?, name: row.get(14)?, role: row.get(15)?, team: row.get(16)?, api_key_id: row.get(17)?, provider: row.get(21)?, model: row.get(22)?, routing_alias: row.get(20)?, state: "busy".to_owned(), prompt: row.get(18)?, can_write: row.get::<_, i64>(19)? != 0 },
+                    Task { id: row.get(0)?, title: row.get(1)?, description: row.get(2)?, stage: row.get(3)?, priority: row.get(4)?, status: row.get(5)?, assignee_id: row.get(6)?, assignee: row.get(7)?, allowed_files: parse_string_vec(&allowed), locked_files: parse_string_vec(&locked), result: row.get(10)?, created_at: row.get(11)?, updated_at: row.get(12)?, retry_count: row.get(13)? },
+                    Agent { id: row.get(14)?, name: row.get(15)?, role: row.get(16)?, team: row.get(17)?, api_key_id: row.get(18)?, provider: row.get(22)?, model: row.get(23)?, routing_alias: row.get(21)?, state: "busy".to_owned(), prompt: row.get(19)?, can_write: row.get::<_, i64>(20)? != 0 },
                 ))
             },
         ).optional()?;
@@ -907,23 +1185,27 @@ impl Database {
             "SELECT stage FROM todo_queue WHERE id = ?1", [task_id], |row| row.get(0),
         ).optional()?;
         if let Some(current_stage) = current_stage {
-            let (task_status, next_stage, assignee) = if success {
+            let (task_status, next_stage, assignee, task_result) = if success {
                 let next_stage = match current_stage.as_str() {
                     "plan" => "dev", "dev" => "qa", "qa" => "red-team",
                     "red-team" => "blue-team", "blue-team" => "shipped", _ => "shipped",
                 };
                 if next_stage == "shipped" {
-                    ("done", next_stage, None)
+                    ("done", next_stage, None, summary)
                 } else {
-                    ("queued", next_stage, available_agent_for_stage(&transaction, next_stage)?)
+                    ("queued", next_stage, available_agent_for_stage(&transaction, next_stage)?, summary)
                 }
+            } else if current_stage == "qa" {
+                // QA is read-only. Feed its failed validation back to a write-capable
+                // Dev agent instead of advancing or losing the actionable diagnostics.
+                ("queued", "dev", available_agent_for_stage(&transaction, "dev")?, if error.trim().is_empty() { summary } else { error })
             } else {
-                ("failed", current_stage.as_str(), None)
+                ("failed", current_stage.as_str(), None, if error.trim().is_empty() { summary } else { error })
             };
             let (assignee_id, assignee_name) = assignee.map(|(id, name)| (Some(id), name)).unwrap_or((None, String::new()));
             transaction.execute(
                 "UPDATE todo_queue SET status = ?2, stage = ?3, result = ?4, assignee_id = ?5, assignee = ?6, locked_files = '[]', updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?1",
-                params![task_id, task_status, next_stage, summary, assignee_id, assignee_name],
+                params![task_id, task_status, next_stage, task_result, assignee_id, assignee_name],
             )?;
         }
         transaction.execute("DELETE FROM locked_files WHERE task_id = ?1", [task_id])?;
@@ -958,13 +1240,83 @@ impl Database {
         Ok(())
     }
 
-    pub fn credentials_for_agent(&self, agent_id: &str) -> Result<Vec<StoredCredential>> {
+    pub fn open_threats(&self, limit: usize) -> Result<Vec<Threat>> {
         let connection = self.lock()?;
-        let key_id: Option<String> = connection.query_row(
-            "SELECT api_key_id FROM agent_configs WHERE id = ?1", [agent_id], |row| row.get(0),
+        let mut statement = connection.prepare(
+            "SELECT id, title, severity, source, target, state, description, created_at
+             FROM red_blue_threats WHERE state = 'open' ORDER BY created_at ASC LIMIT ?1",
         )?;
-        let Some(key_id) = key_id else { return Ok(Vec::new()); };
-        Ok(read_credential(&connection, &key_id)?.into_iter().collect())
+        let rows = statement.query_map([limit.min(200) as i64], |row| Ok(Threat {
+            id: row.get(0)?, title: row.get(1)?, severity: row.get(2)?, source: row.get(3)?,
+            target: row.get(4)?, state: row.get(5)?, description: row.get(6)?, created_at: row.get(7)?,
+        }))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>().map_err(Into::into)
+    }
+
+    pub fn mark_threat_mitigated(&self, threat_id: &str) -> Result<bool> {
+        let changed = self.lock()?.execute(
+            "UPDATE red_blue_threats SET state = 'mitigated' WHERE id = ?1 AND state = 'open'",
+            [threat_id],
+        )?;
+        Ok(changed > 0)
+    }
+
+    /// Return the assigned enabled key first, then the alias-specific imported
+    /// pool. Provider keys are decrypted only while constructing this request-time
+    /// in-memory route list.
+    pub fn credentials_for_agent(&self, agent_id: &str) -> Result<Vec<StoredCredential>> {
+        let mut connection = self.lock()?;
+        let mut statement = connection.prepare(
+            "SELECT k.id, k.provider, COALESCE(NULLIF(r.model_name,''), k.model_name),
+                    COALESCE(r.routing_alias, k.routing_alias), a.model_alias, k.base_url, k.key_material,
+                    (k.id = a.api_key_id) AS is_primary,
+                    (r.key_id IS NOT NULL OR k.routing_alias = a.model_alias) AS matches_agent_alias
+             FROM agent_configs a CROSS JOIN api_keys k
+             LEFT JOIN api_key_routes r ON r.key_id = k.id AND r.routing_alias = a.model_alias
+             WHERE a.id = ?1 AND a.api_key_id IS NOT NULL AND k.enabled = 1
+               AND (k.id = a.api_key_id OR r.key_id IS NOT NULL OR k.routing_alias = a.model_alias)
+             ORDER BY CASE WHEN k.id = a.api_key_id THEN 0 ELSE 1 END,
+                      COALESCE(r.route_priority, 1000), k.pool_order ASC, k.created_at DESC, k.id",
+        )?;
+        let rows = statement.query_map([agent_id], |row| Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+            row.get::<_, String>(3)?,
+            row.get::<_, String>(4)?,
+            row.get::<_, String>(5)?,
+            row.get::<_, String>(6)?,
+            row.get::<_, i64>(7)? != 0,
+            row.get::<_, i64>(8)? != 0,
+        )))?;
+        let rows = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+        drop(statement);
+
+        let mut credentials = Vec::with_capacity(rows.len());
+        for (id, provider, model, routing_alias, agent_alias, base_url, stored_secret, is_primary, matches_agent_alias) in rows {
+            let (secret, was_encrypted) = self.vault.decrypt_or_plaintext(&stored_secret)?;
+            if !was_encrypted {
+                let key_material = self.vault.encrypt(&secret)?;
+                let fingerprint = self.vault.fingerprint(&format!("{provider}\0{base_url}\0{secret}"));
+                let masked_key = mask_secret(&secret);
+                connection.execute(
+                    "UPDATE api_keys SET key_material = ?2, key_fingerprint = ?3, masked_key = ?4 WHERE id = ?1 AND key_material = ?5",
+                    params![id, key_material, fingerprint, masked_key, stored_secret],
+                )?;
+            }
+            credentials.push(StoredCredential {
+                id,
+                provider,
+                model,
+                routing_alias,
+                agent_alias,
+                base_url,
+                secret,
+                is_primary,
+                matches_agent_alias,
+            });
+        }
+        Ok(credentials)
     }
 
     pub fn provider_cooldown(&self, provider: &str, model: &str) -> Result<i64> {
@@ -999,6 +1351,34 @@ impl Database {
         Ok(())
     }
 
+    pub fn record_provider_failover(
+        &self,
+        agent_id: &str,
+        from: &StoredCredential,
+        from_model: &str,
+        to: &StoredCredential,
+        to_model: &str,
+        reason: &str,
+        status: i64,
+    ) -> Result<()> {
+        let details = json!({
+            "agent_id":agent_id,
+            "from_key_id":from.id,
+            "from_provider":from.provider,
+            "from_model":from_model,
+            "to_key_id":to.id,
+            "to_provider":to.provider,
+            "to_model":to_model,
+            "reason":reason,
+            "status":status,
+        }).to_string();
+        let mut connection = self.lock()?;
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        insert_telemetry(&transaction, "provider_failover", &from.provider, from_model, 1.0, "event", &details)?;
+        transaction.commit()?;
+        Ok(())
+    }
+
     pub fn record_provider_success(&self, provider: &str, model: &str, status: i64, response_ms: f64, requests_remaining: Option<i64>, requests_limit: Option<i64>, tokens_remaining: Option<i64>, tokens_limit: Option<i64>, input_tokens: Option<i64>, output_tokens: Option<i64>, details: &str) -> Result<()> {
         let mut connection = self.lock()?;
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -1026,11 +1406,16 @@ impl Database {
     }
 
     pub fn record_probe(&self, agent_id: &str, actor: &str, target: &str, status: i64, response_ms: f64, details: &str) -> Result<()> {
+        self.record_team_probe("red", agent_id, actor, target, status, response_ms, details)
+    }
+
+    pub fn record_team_probe(&self, team: &str, agent_id: &str, actor: &str, target: &str, status: i64, response_ms: f64, details: &str) -> Result<()> {
+        let team = if team == "blue" { "blue" } else { "red" };
         let mut connection = self.lock()?;
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         transaction.execute(
-            "INSERT INTO pov_logs (id, team, agent_id, actor, stream, message, level, details) VALUES (?1, 'red', ?2, ?3, 'probe', ?4, 'info', ?5)",
-            params![Uuid::new_v4().to_string(), agent_id, actor, format!("HEAD {target} -> HTTP {status}"), details],
+            "INSERT INTO pov_logs (id, team, agent_id, actor, stream, message, level, details) VALUES (?1, ?2, ?3, ?4, 'probe', ?5, 'info', ?6)",
+            params![Uuid::new_v4().to_string(), team, agent_id, actor, format!("HEAD {target} -> HTTP {status}"), details],
         )?;
         insert_telemetry(&transaction, "local_probe_status", "loopback", target, status as f64, "HTTP status", details)?;
         insert_telemetry(&transaction, "local_probe_latency", "loopback", target, response_ms, "ms", details)?;
@@ -1068,6 +1453,17 @@ fn restrict_existing_database_file(path: &Path) -> Result<()> {
 
 #[cfg(not(unix))]
 fn restrict_existing_database_file(_path: &Path) -> Result<()> { Ok(()) }
+
+fn append_task_link(description: &mut String, link: &str) -> Result<()> {
+    if !description.contains(link) {
+        let separator = if description.trim().is_empty() { "" } else { "\n\n" };
+        let next_length = description.chars().count() + separator.len() + link.chars().count();
+        if next_length > 20_000 { return Err(anyhow!("Linked task description exceeds 20,000 characters")); }
+        description.push_str(separator);
+        description.push_str(link);
+    }
+    Ok(())
+}
 
 fn bool_int(value: bool) -> i64 { if value { 1 } else { 0 } }
 
@@ -1109,13 +1505,18 @@ fn decode_hex(value: &str) -> Option<Vec<u8>> {
 
 pub fn provider_base_url(provider: &str) -> String {
     match provider {
-        "Gemini" => "https://generativelanguage.googleapis.com/v1beta/openai".to_owned(),
+        "Gemini" => "https://generativelanguage.googleapis.com/v1beta".to_owned(),
         "Groq" => "https://api.groq.com/openai/v1".to_owned(),
         "Anthropic" => "https://api.anthropic.com/v1".to_owned(),
         "OpenAI" => "https://api.openai.com/v1".to_owned(),
         "DeepSeek" => "https://api.deepseek.com/v1".to_owned(),
         "Cerebras" => "https://api.cerebras.ai/v1".to_owned(),
         "OpenRouter" => "https://openrouter.ai/api/v1".to_owned(),
+        "Zai" => "https://api.z.ai/api/paas/v4".to_owned(),
+        "SenseNova" => "https://api.sensenova.cn/compatible-mode/v1".to_owned(),
+        // Cloudflare requires an account-specific URL, and no canonical Muito
+        // base is configured here. Require explicit endpoints rather than guess.
+        "Cloudflare" | "Muito" => String::new(),
         _ => String::new(),
     }
 }
@@ -1139,6 +1540,9 @@ fn migrate(connection: &mut Connection) -> Result<()> {
         ("api_keys", "model_name TEXT NOT NULL DEFAULT ''"),
         ("api_keys", "base_url TEXT NOT NULL DEFAULT ''"),
         ("api_keys", "enabled INTEGER NOT NULL DEFAULT 1"),
+        ("api_keys", "key_fingerprint TEXT NOT NULL DEFAULT ''"),
+        ("api_keys", "masked_key TEXT NOT NULL DEFAULT '****'"),
+        ("api_keys", "pool_order INTEGER NOT NULL DEFAULT 0"),
         ("agent_configs", "name TEXT NOT NULL DEFAULT ''"),
         ("agent_configs", "team TEXT NOT NULL DEFAULT ''"),
         ("agent_configs", "model_alias TEXT NOT NULL DEFAULT 'worker'"),
@@ -1152,6 +1556,7 @@ fn migrate(connection: &mut Connection) -> Result<()> {
         ("todo_queue", "allowed_files TEXT NOT NULL DEFAULT '[]'"),
         ("todo_queue", "kind TEXT NOT NULL DEFAULT 'task'"),
         ("todo_queue", "result TEXT NOT NULL DEFAULT ''"),
+        ("todo_queue", "retry_count INTEGER NOT NULL DEFAULT 0"),
         ("ops_messages", "priority_interrupt INTEGER NOT NULL DEFAULT 0"),
         ("ops_messages", "status TEXT NOT NULL DEFAULT 'logged'"),
         ("app_state", "target_url TEXT NOT NULL DEFAULT ''"),
@@ -1177,6 +1582,7 @@ fn migrate(connection: &mut Connection) -> Result<()> {
     }
     connection.execute_batch(
         "CREATE INDEX IF NOT EXISTS idx_agents_api_key ON agent_configs(api_key_id);
+         CREATE INDEX IF NOT EXISTS idx_key_routes_alias_order ON api_key_routes(routing_alias, route_priority, key_id);
          CREATE INDEX IF NOT EXISTS idx_tasks_queue ON todo_queue(status, priority, created_at);
          CREATE INDEX IF NOT EXISTS idx_locks_task ON locked_files(task_id);
          CREATE INDEX IF NOT EXISTS idx_chat_created ON ops_messages(created_at);
@@ -1193,6 +1599,174 @@ fn migrate(connection: &mut Connection) -> Result<()> {
     copy_legacy_tables(connection)?;
     migrate_agent_ids(connection)?;
     Ok(())
+}
+
+fn migrate_api_key_material(connection: &mut Connection, vault: &crate::vault::Vault) -> Result<()> {
+    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let rows = {
+        let mut statement = transaction.prepare(
+            "SELECT id, provider, base_url, key_material, key_fingerprint, masked_key FROM api_keys ORDER BY rowid",
+        )?;
+        let rows = statement.query_map([], |row| Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+            row.get::<_, String>(3)?,
+            row.get::<_, String>(4)?,
+            row.get::<_, String>(5)?,
+        )))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+
+    for (id, provider, base_url, stored, old_fingerprint, old_masked) in rows {
+        let (secret, was_encrypted) = vault.decrypt_or_plaintext(&stored)
+            .with_context(|| format!("migrate API key {id} into the encrypted vault"))?;
+        let fingerprint = vault.fingerprint(&format!("{provider}\0{base_url}\0{secret}"));
+        let masked = mask_secret(&secret);
+        let encrypted = if was_encrypted { stored } else { vault.encrypt(&secret)? };
+        if !was_encrypted || old_fingerprint != fingerprint || old_masked != masked {
+            transaction.execute(
+                "UPDATE api_keys SET key_material = ?2, key_fingerprint = ?3, masked_key = ?4 WHERE id = ?1",
+                params![id, encrypted, fingerprint, masked],
+            )?;
+        }
+    }
+    transaction.commit()?;
+    // Old plaintext rows can remain in a pre-migration WAL frame unless it is
+    // checkpointed after the encrypted replacements have been committed.
+    connection.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
+    Ok(())
+}
+
+fn parse_imported_keys(raw_text: &str) -> Result<Vec<ImportedKey>> {
+    let mut imported = Vec::new();
+    for (line_index, raw_line) in raw_text.lines().enumerate() {
+        let line = raw_line.trim().trim_start_matches('\u{feff}').trim();
+        if line.is_empty() || line.starts_with('#') || line.starts_with("//") { continue; }
+        let (provider, base_url, secret) = if line.contains('|') {
+            let fields = line.splitn(3, '|').collect::<Vec<_>>();
+            if fields.len() != 3 {
+                return Err(anyhow!("API-key import line {} must use provider|base_url|api_key", line_index + 1));
+            }
+            let provider = crate::router::normalize_provider_name(fields[0].trim())
+                .ok_or_else(|| anyhow!("Unsupported provider on API-key import line {}", line_index + 1))?;
+            (provider, fields[1].trim().to_owned(), fields[2].trim())
+        } else {
+            let detection = crate::router::detect_provider(line)
+                .ok_or_else(|| anyhow!("Could not detect provider for raw API key on import line {}", line_index + 1))?;
+            (detection.provider, String::new(), line)
+        };
+        if secret.len() < 8 || secret.len() > 8192 {
+            return Err(anyhow!("API key on import line {} must contain 8–8192 characters", line_index + 1));
+        }
+        let base_url = if provider == "Gemini" {
+            // Gemini is intentionally pinned to Google's official v1beta host;
+            // never forward a Gemini credential to an importer-supplied URL.
+            provider_base_url(&provider)
+        } else if base_url.trim().is_empty() {
+            provider_base_url(&provider)
+        } else {
+            base_url.trim_end_matches('/').to_owned()
+        };
+        if base_url.is_empty() {
+            return Err(anyhow!("A base URL is required for provider {provider} on import line {}", line_index + 1));
+        }
+        let parsed = reqwest::Url::parse(&base_url)
+            .with_context(|| format!("invalid base URL on API-key import line {}", line_index + 1))?;
+        if !["http", "https"].contains(&parsed.scheme())
+            || !parsed.username().is_empty()
+            || parsed.password().is_some()
+            || parsed.query().is_some()
+            || parsed.fragment().is_some()
+        {
+            return Err(anyhow!("Base URL on API-key import line {} must be an HTTP(S) URL without credentials, query, or fragment", line_index + 1));
+        }
+        imported.push(ImportedKey { provider, base_url, secret: secret.to_owned() });
+        if imported.len() > MAX_IMPORTED_KEYS {
+            return Err(anyhow!("API-key import contains more than {MAX_IMPORTED_KEYS} entries"));
+        }
+    }
+    Ok(imported)
+}
+
+fn auto_wire_imported_agents(transaction: &rusqlite::Transaction<'_>) -> Result<usize> {
+    let mut wired = 0usize;
+    let agents = {
+        let mut statement = transaction.prepare(
+            "SELECT a.id, a.role, a.model_alias, a.api_key_id, COALESCE(k.routing_alias,''), COALESCE(k.enabled,0)
+             FROM agent_configs a LEFT JOIN api_keys k ON k.id = a.api_key_id ORDER BY a.rowid",
+        )?;
+        let rows = statement.query_map([], |row| Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+            row.get::<_, Option<String>>(3)?,
+            row.get::<_, String>(4)?,
+            row.get::<_, i64>(5)? != 0,
+        )))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    for (agent_id, role, old_alias, current_key, current_key_alias, current_key_enabled) in agents {
+        let preset = AGENT_PRESETS.iter().find(|preset| preset.role == role);
+        let alias = if old_alias.trim().is_empty() || old_alias == "worker" {
+            preset.map(|preset| preset.model_alias).unwrap_or(old_alias.as_str())
+        } else {
+            old_alias.as_str()
+        };
+        let current_is_imported = current_key.is_some() && current_key_alias == IMPORTED_POOL_ALIAS;
+        let needs_key_replacement = current_key.is_none() || !current_key_enabled || current_is_imported;
+        if needs_key_replacement {
+            if let Some(key_id) = preferred_imported_key(transaction, alias)? {
+                if current_key.as_deref() != Some(key_id.as_str()) || old_alias != alias {
+                    let changed = transaction.execute(
+                        "UPDATE agent_configs SET api_key_id = ?2, model_alias = ?3, state = CASE WHEN state = 'busy' THEN state ELSE 'ready' END, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?1",
+                        params![agent_id, key_id, alias],
+                    )?;
+                    wired += changed;
+                }
+            }
+        } else if old_alias != alias {
+            let changed = transaction.execute(
+                "UPDATE agent_configs SET model_alias = ?2, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?1",
+                params![agent_id, alias],
+            )?;
+            wired += changed;
+        }
+    }
+
+    for role in AUTO_WIRE_ROLES {
+        let Some(preset) = AGENT_PRESETS.iter().find(|preset| preset.role == *role) else { continue; };
+        let exists: bool = transaction.query_row(
+            "SELECT EXISTS(SELECT 1 FROM agent_configs WHERE role = ?1)", [role], |row| row.get(0),
+        )?;
+        if exists { continue; }
+        let Some(key_id) = preferred_imported_key(transaction, preset.model_alias)? else { continue; };
+        transaction.execute(
+            "INSERT INTO agent_configs (id, name, role, team, model_alias, api_key_id, state, prompt, can_write, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'ready', ?7, ?8, strftime('%Y-%m-%dT%H:%M:%fZ','now'))",
+            params![
+                Uuid::new_v4().to_string(),
+                suggested_agent_name(role),
+                preset.role,
+                preset.team,
+                preset.model_alias,
+                key_id,
+                preset.prompt,
+                bool_int(preset.can_write),
+            ],
+        )?;
+        wired += 1;
+    }
+    Ok(wired)
+}
+
+fn preferred_imported_key(transaction: &rusqlite::Transaction<'_>, alias: &str) -> Result<Option<String>> {
+    Ok(transaction.query_row(
+        "SELECT k.id FROM api_key_routes r JOIN api_keys k ON k.id = r.key_id
+         WHERE r.routing_alias = ?1 AND k.routing_alias = ?2 AND k.enabled = 1
+         ORDER BY r.route_priority ASC, k.pool_order ASC, k.created_at ASC, k.id ASC LIMIT 1",
+        params![alias, IMPORTED_POOL_ALIAS], |row| row.get(0),
+    ).optional()?)
 }
 
 fn ensure_column(connection: &Connection, table: &str, declaration: &str) -> Result<()> {
@@ -1325,14 +1899,52 @@ fn migrate_legacy_agents(connection: &mut Connection) -> Result<()> {
     Ok(())
 }
 
-fn recover_interrupted_runs(connection: &mut Connection) -> Result<()> {
+fn recover_interrupted_runs_in_connection(connection: &mut Connection) -> Result<usize> {
+    const MAX_AUTOMATIC_CRASH_RETRIES: i64 = 3;
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    transaction.execute("UPDATE run_history SET state = 'interrupted', error = 'Application closed before run completed', finished_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE state = 'running'", [])?;
-    transaction.execute("UPDATE todo_queue SET status = 'queued', locked_files = '[]', updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE status = 'in_progress'", [])?;
+    let recovered = transaction.execute(
+        "UPDATE todo_queue SET
+             retry_count = retry_count + 1,
+             status = CASE WHEN retry_count + 1 >= ?1 THEN 'failed' ELSE 'queued' END,
+             assignee_id = CASE WHEN retry_count + 1 >= ?1 THEN NULL ELSE assignee_id END,
+             assignee = CASE WHEN retry_count + 1 >= ?1 THEN '' ELSE assignee END,
+             result = CASE WHEN retry_count + 1 >= ?1
+                 THEN 'PAUSED: automatic retries stopped after three interrupted runs. Review the run log, then explicitly retry the task.'
+                      || CASE WHEN trim(result) = '' THEN '' ELSE char(10) || 'Previous stage result: ' || result END
+                 ELSE result
+             END,
+             locked_files = '[]',
+             updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
+         WHERE status IN ('running','in_progress')",
+        [MAX_AUTOMATIC_CRASH_RETRIES],
+    )?;
+    transaction.execute(
+        "UPDATE run_history SET
+             state = 'interrupted',
+             error = CASE WHEN (SELECT status FROM todo_queue WHERE id = run_history.task_id) = 'failed'
+                 THEN 'Automatic retries paused after three interrupted runs.'
+                 ELSE 'Application or worker exited before task completion; task was queued for automatic recovery.'
+             END,
+             finished_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
+         WHERE state = 'running'",
+        [],
+    )?;
     transaction.execute("DELETE FROM locked_files", [])?;
     transaction.execute("UPDATE agent_configs SET state = CASE WHEN api_key_id IS NULL THEN 'idle' ELSE 'ready' END WHERE state = 'busy'", [])?;
     transaction.commit()?;
-    Ok(())
+    Ok(recovered)
+}
+
+fn agent_supports_stage(team: &str, can_write: bool, stage: &str) -> bool {
+    match stage {
+        "plan" => ["operations", "architecture", "product", "security"].contains(&team),
+        "dev" => team == "development" && can_write,
+        "qa" => team == "qa",
+        "red-team" => team == "red",
+        "blue-team" => team == "blue" && can_write,
+        "shipped" => false,
+        _ => false,
+    }
 }
 
 fn available_agent_for_stage(connection: &Connection, stage: &str) -> Result<Option<(String, String)>> {
@@ -1344,9 +1956,10 @@ fn available_agent_for_stage(connection: &Connection, stage: &str) -> Result<Opt
         "blue-team" => "'blue'",
         _ => return Ok(None),
     };
+    let write_filter = if matches!(stage, "dev" | "blue-team") { "AND a.can_write = 1" } else { "" };
     let query = format!(
         "SELECT a.id, a.name FROM agent_configs a JOIN api_keys k ON k.id = a.api_key_id
-         WHERE a.team IN ({teams}) AND k.enabled = 1 AND a.state <> 'busy'
+         WHERE a.team IN ({teams}) AND k.enabled = 1 AND a.state <> 'busy' {write_filter}
          ORDER BY a.rowid LIMIT 1"
     );
     Ok(connection.query_row(&query, [], |row| Ok((row.get(0)?, row.get(1)?))).optional()?)
@@ -1368,8 +1981,10 @@ fn query_user_account(connection: &Connection) -> Result<Option<UserAccount>> {
 
 fn query_agents(connection: &Connection) -> Result<Vec<Agent>> {
     let mut statement = connection.prepare(
-        "SELECT a.id, a.name, a.role, a.team, a.api_key_id, COALESCE(k.provider,''), COALESCE(k.model_name,''), a.model_alias, a.state, a.prompt, a.can_write
-         FROM agent_configs a LEFT JOIN api_keys k ON k.id = a.api_key_id ORDER BY a.rowid",
+        "SELECT a.id, a.name, a.role, a.team, a.api_key_id, COALESCE(k.provider,''), COALESCE(NULLIF(r.model_name,''), k.model_name, ''), a.model_alias, a.state, a.prompt, a.can_write
+         FROM agent_configs a LEFT JOIN api_keys k ON k.id = a.api_key_id
+         LEFT JOIN api_key_routes r ON r.key_id = k.id AND r.routing_alias = a.model_alias
+         ORDER BY a.rowid",
     )?;
     let rows = statement.query_map([], agent_from_row)?;
     rows.collect::<rusqlite::Result<Vec<_>>>().map_err(Into::into)
@@ -1385,7 +2000,7 @@ fn agent_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Agent> {
 
 fn query_tasks(connection: &Connection) -> Result<Vec<Task>> {
     let mut statement = connection.prepare(
-        "SELECT t.id, t.title, t.description, t.stage, t.priority, t.status, t.assignee_id, COALESCE(a.name, t.assignee, ''), t.allowed_files, t.locked_files, t.result, t.created_at, t.updated_at
+        "SELECT t.id, t.title, t.description, t.stage, t.priority, t.status, t.assignee_id, COALESCE(a.name, t.assignee, ''), t.allowed_files, t.locked_files, t.result, t.created_at, t.updated_at, t.retry_count
          FROM todo_queue t LEFT JOIN agent_configs a ON a.id = t.assignee_id
          ORDER BY CASE t.stage WHEN 'plan' THEN 0 WHEN 'dev' THEN 1 WHEN 'qa' THEN 2 WHEN 'red-team' THEN 3 WHEN 'blue-team' THEN 4 WHEN 'shipped' THEN 5 ELSE 6 END, t.created_at DESC",
     )?;
@@ -1396,7 +2011,7 @@ fn query_tasks(connection: &Connection) -> Result<Vec<Task>> {
             id: row.get(0)?, title: row.get(1)?, description: row.get(2)?, stage: row.get(3)?,
             priority: row.get(4)?, status: row.get(5)?, assignee_id: row.get(6)?, assignee: row.get(7)?,
             allowed_files: parse_string_vec(&allowed), locked_files: parse_string_vec(&locked), result: row.get(10)?,
-            created_at: row.get(11)?, updated_at: row.get(12)?,
+            created_at: row.get(11)?, updated_at: row.get(12)?, retry_count: row.get(13)?,
         })
     })?;
     rows.collect::<rusqlite::Result<Vec<_>>>().map_err(Into::into)
@@ -1437,11 +2052,16 @@ fn query_memories(connection: &Connection) -> Result<Vec<MemoryNote>> {
 }
 
 fn query_keys(connection: &Connection) -> Result<Vec<KeyRecord>> {
-    let mut statement = connection.prepare("SELECT id, provider, label, model_name, routing_alias, key_material, enabled FROM api_keys ORDER BY created_at DESC")?;
-    let rows = statement.query_map([], |row| {
-        let secret: String = row.get(5)?;
-        Ok(KeyRecord { id: row.get(0)?, provider: row.get(1)?, label: row.get(2)?, model: row.get(3)?, routing_alias: row.get(4)?, masked: mask_secret(&secret), enabled: row.get::<_, i64>(6)? != 0 })
-    })?;
+    let mut statement = connection.prepare("SELECT id, provider, label, model_name, routing_alias, masked_key, enabled FROM api_keys ORDER BY created_at DESC")?;
+    let rows = statement.query_map([], |row| Ok(KeyRecord {
+        id: row.get(0)?,
+        provider: row.get(1)?,
+        label: row.get(2)?,
+        model: row.get(3)?,
+        routing_alias: row.get(4)?,
+        masked: row.get(5)?,
+        enabled: row.get::<_, i64>(6)? != 0,
+    }))?;
     rows.collect::<rusqlite::Result<Vec<_>>>().map_err(Into::into)
 }
 
@@ -1457,17 +2077,224 @@ fn query_telemetry(connection: &Connection) -> Result<Vec<TelemetryPoint>> {
     rows.collect::<rusqlite::Result<Vec<_>>>().map_err(Into::into)
 }
 
-fn read_credential(connection: &Connection, key_id: &str) -> Result<Option<StoredCredential>> {
-    Ok(connection.query_row(
-        "SELECT id, provider, model_name, routing_alias, base_url, key_material FROM api_keys WHERE id = ?1 AND enabled = 1",
-        [key_id], |row| Ok(StoredCredential { id: row.get(0)?, provider: row.get(1)?, model: row.get(2)?, routing_alias: row.get(3)?, base_url: row.get(4)?, secret: row.get(5)? }),
-    ).optional()?)
-}
-
 fn insert_telemetry(transaction: &rusqlite::Transaction<'_>, metric: &str, provider: &str, model: &str, value: f64, unit: &str, details: &str) -> Result<()> {
     transaction.execute(
         "INSERT INTO telemetry_events (metric, label, value, sampled_at, id, provider, model, unit, details) VALUES (?1, ?2, ?3, strftime('%Y-%m-%dT%H:%M:%fZ','now'), ?4, ?5, ?6, ?7, ?8)",
         params![metric, format!("{provider} / {model}"), value, Uuid::new_v4().to_string(), provider, model, unit, details],
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_database() -> Database {
+        let mut connection = Connection::open_in_memory().expect("create in-memory database");
+        connection.execute_batch(SCHEMA).expect("create test schema");
+        migrate(&mut connection).expect("migrate test schema");
+        let vault = Arc::new(crate::vault::Vault::from_key([0x7b; 32]));
+        migrate_api_key_material(&mut connection, &vault).expect("initialize encrypted key storage");
+        connection.execute(
+            "INSERT INTO app_state (id, project_path, target_url, is_running) VALUES (1, '/tmp/project', '', 0)",
+            [],
+        ).expect("insert test app state");
+        Database { connection: Arc::new(Mutex::new(connection)), path: PathBuf::from(":memory:"), vault }
+    }
+
+    fn mark_task_as_crashed(path: &Path, status: &str, run_id: &str) {
+        let connection = Connection::open(path).expect("open crash fixture database");
+        connection.execute(
+            "UPDATE todo_queue SET status = ?1, assignee_id = 'agent-1', assignee = 'Developer' WHERE id = 'task-1'",
+            [status],
+        ).expect("mark task in progress");
+        connection.execute("UPDATE agent_configs SET state = 'busy' WHERE id = 'agent-1'", [])
+            .expect("mark agent busy");
+        connection.execute(
+            "INSERT INTO run_history (id, task_id, agent_id, state) VALUES (?1, 'task-1', 'agent-1', 'running')",
+            [run_id],
+        ).expect("record running attempt");
+        connection.execute(
+            "INSERT OR REPLACE INTO locked_files (path, task_id, agent_id) VALUES ('src/lib.rs', 'task-1', 'agent-1')",
+            [],
+        ).expect("record file lock");
+    }
+
+    #[test]
+    fn startup_recovery_requeues_then_pauses_after_three_crashes() {
+        let directory = std::env::temp_dir().join(format!("ascension-recovery-test-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&directory).expect("create temp database directory");
+        let path = directory.join("recovery.sqlite");
+        {
+            let connection = Connection::open(&path).expect("create database fixture");
+            connection.execute_batch(SCHEMA).expect("create base schema");
+            connection.execute(
+                "INSERT INTO agent_configs (id, name, role, team, api_key_id, state) VALUES ('agent-1', 'Developer', 'Backend Dev', 'development', NULL, 'busy')",
+                [],
+            ).expect("insert busy agent");
+            connection.execute(
+                "INSERT INTO todo_queue (id, title, stage, status, assignee_id, assignee, result) VALUES ('task-1', 'Recover task', 'dev', 'in_progress', 'agent-1', 'Developer', 'previous stage output')",
+                [],
+            ).expect("insert stale task");
+            connection.execute(
+                "INSERT INTO run_history (id, task_id, agent_id, state) VALUES ('run-1', 'task-1', 'agent-1', 'running')",
+                [],
+            ).expect("insert active run");
+            connection.execute(
+                "INSERT INTO locked_files (path, task_id, agent_id) VALUES ('src/lib.rs', 'task-1', 'agent-1')",
+                [],
+            ).expect("insert stale file lock");
+        }
+
+        for (attempt, stale_status) in [(1_i64, "running"), (2_i64, "in_progress"), (3_i64, "in_progress")] {
+            let database = Database::open(&path).expect("open should recover stale task before scheduling");
+            let snapshot = database.snapshot().expect("snapshot recovered task");
+            let task = snapshot.tasks.iter().find(|task| task.id == "task-1").expect("task exists");
+            assert_eq!(task.retry_count, attempt);
+            if attempt < 3 {
+                assert_eq!(task.status, "queued");
+                assert_eq!(task.result, "previous stage output", "recovery must preserve the prior stage result");
+            } else {
+                assert_eq!(task.status, "failed");
+                assert!(task.result.contains("PAUSED: automatic retries stopped after three interrupted runs"));
+                assert!(task.result.contains("Previous stage result: previous stage output"));
+            }
+            let connection = database.lock().expect("lock database");
+            let running_history: i64 = connection.query_row("SELECT COUNT(*) FROM run_history WHERE state = 'running'", [], |row| row.get(0)).expect("count running history");
+            let latest_interruption: String = connection.query_row("SELECT error FROM run_history WHERE state = 'interrupted' ORDER BY rowid DESC LIMIT 1", [], |row| row.get(0)).expect("read recovery history error");
+            let remaining_locks: i64 = connection.query_row("SELECT COUNT(*) FROM locked_files", [], |row| row.get(0)).expect("count stale locks");
+            let agent_state: String = connection.query_row("SELECT state FROM agent_configs WHERE id = 'agent-1'", [], |row| row.get(0)).expect("read recovered agent state");
+            assert_eq!(running_history, 0);
+            if attempt < 3 {
+                assert!(latest_interruption.contains("queued for automatic recovery"));
+            } else {
+                assert!(latest_interruption.contains("paused after three interrupted runs"));
+            }
+            assert_eq!(remaining_locks, 0);
+            assert_eq!(agent_state, "idle");
+            drop(connection);
+            drop(database);
+
+            if attempt < 3 {
+                mark_task_as_crashed(&path, stale_status, &format!("run-{}", attempt + 1));
+            }
+        }
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn plaintext_api_keys_are_migrated_to_versioned_ciphertext() {
+        let mut connection = Connection::open_in_memory().expect("create migration fixture");
+        connection.execute_batch(SCHEMA).expect("create schema");
+        connection.execute(
+            "INSERT INTO api_keys (id, provider, label, key_material, base_url) VALUES ('legacy-key', 'Groq', 'legacy', 'gsk_legacy_secret_123456789', 'https://api.groq.com/openai/v1')",
+            [],
+        ).expect("insert legacy plaintext credential");
+        let vault = crate::vault::Vault::from_key([0x3c; 32]);
+        migrate_api_key_material(&mut connection, &vault).expect("migrate plaintext material");
+        let (stored, fingerprint, masked): (String, String, String) = connection.query_row(
+            "SELECT key_material, key_fingerprint, masked_key FROM api_keys WHERE id = 'legacy-key'",
+            [], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        ).expect("read migrated credential");
+        assert!(stored.starts_with("enc_v1:"));
+        assert!(!stored.contains("gsk_legacy_secret_123456789"));
+        assert!(!fingerprint.is_empty());
+        assert!(masked.contains("****"));
+        assert_eq!(vault.decrypt_or_plaintext(&stored).expect("decrypt migrated secret").0, "gsk_legacy_secret_123456789");
+    }
+
+    #[test]
+    fn public_provider_defaults_and_account_specific_import_urls_are_explicit() {
+        assert_eq!(provider_base_url("Zai"), "https://api.z.ai/api/paas/v4");
+        assert_eq!(provider_base_url("SenseNova"), "https://api.sensenova.cn/compatible-mode/v1");
+        assert!(provider_base_url("Cloudflare").is_empty(), "Cloudflare requires an account-specific Workers AI endpoint");
+        assert!(provider_base_url("Muito").is_empty(), "custom Muito gateways must not receive a guessed endpoint");
+        assert!(parse_imported_keys("Cloudflare||cloudflare_test_key_123456789").is_err());
+        assert!(parse_imported_keys("Muito||muito_test_key_123456789").is_err());
+        assert!(parse_imported_keys("Cloudflare|https://api.cloudflare.com/client/v4/accounts/account-id/ai/v1|cloudflare_test_key_123456789").is_ok());
+        assert!(parse_imported_keys("Muito|https://gateway.example/v1|muito_test_key_123456789").is_ok());
+    }
+
+    #[test]
+    fn imported_pool_accepts_and_rotates_all_56_keys_without_plaintext_storage() {
+        let database = test_database();
+        let raw_text = (0..56)
+            .map(|index| format!("gsk_test_pool_key_{index:03}_abcdefghijklmnopqrstuvwxyz"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let report = database.bulk_import_keys(&raw_text).expect("import the complete 56-key pool");
+        assert_eq!(report.imported, 56);
+        assert_eq!(report.duplicates, 0);
+        assert_eq!(report.wired_agents, 6);
+
+        let snapshot = database.snapshot().expect("read imported workspace");
+        for role in AUTO_WIRE_ROLES {
+            let agent = snapshot.agents.iter().find(|agent| agent.role == *role).expect("default team agent wired");
+            assert!(agent.api_key_id.is_some(), "{role} must have a primary key");
+        }
+        assert_eq!(snapshot.keys.len(), 56);
+        let connection = database.lock().expect("lock imported database");
+        let (count, plaintext_matches): (i64, i64) = connection.query_row(
+            "SELECT COUNT(*), SUM(CASE WHEN key_material NOT LIKE 'enc_v1:%' THEN 1 ELSE 0 END) FROM api_keys",
+            [], |row| Ok((row.get(0)?, row.get(1)?)),
+        ).expect("inspect encrypted key rows");
+        assert_eq!(count, 56);
+        assert_eq!(plaintext_matches, 0);
+        drop(connection);
+
+        let dev = snapshot.agents.iter().find(|agent| agent.role == "Backend Dev").expect("Dev agent");
+        let credentials = database.credentials_for_agent(&dev.id).expect("load request-time pool");
+        assert_eq!(credentials.len(), 56, "every imported key must remain in the rotation pool");
+        assert!(credentials.iter().all(|credential| credential.secret.starts_with("gsk_test_pool_key_")));
+        assert_eq!(credentials[0].model, "qwen/qwen3.8-27b");
+
+        let repeat = database.bulk_import_keys(&raw_text).expect("repeat import is idempotent");
+        assert_eq!(repeat.imported, 0);
+        assert_eq!(repeat.duplicates, 56);
+    }
+
+    #[test]
+    fn imported_key_routes_prioritize_qwen_glm_gemini_and_role_specific_models() {
+        let database = test_database();
+        let raw_text = concat!(
+            "gsk_import_priority_key_123456789\n",
+            "Gemini|https://attacker.invalid/v1|AIza_test_gemini_key_123456789\n",
+            "Zai|https://api.zai.example/v1|zai_test_priority_key_123456789\n",
+        );
+        database.bulk_import_keys(raw_text).expect("import provider routes");
+        let snapshot = database.snapshot().expect("read imported agents");
+
+        let dev = snapshot.agents.iter().find(|agent| agent.role == "Backend Dev").expect("Dev anchor");
+        let dev_routes = database.credentials_for_agent(&dev.id).expect("load Dev routes");
+        assert_eq!(dev_routes.iter().map(|route| route.provider.as_str()).collect::<Vec<_>>(), vec!["Groq", "Zai", "Gemini"]);
+        assert_eq!(dev_routes.iter().map(|route| route.model.as_str()).collect::<Vec<_>>(), vec!["qwen/qwen3.8-27b", "glm-4.5", "gemini-3.8-flash"]);
+
+        let plan = snapshot.agents.iter().find(|agent| agent.role == "Product Lead").expect("Plan anchor");
+        let plan_routes = database.credentials_for_agent(&plan.id).expect("load Plan routes");
+        assert_eq!(plan_routes.iter().map(|route| route.provider.as_str()).collect::<Vec<_>>(), vec!["Groq", "Gemini", "Zai"]);
+        assert_eq!(plan_routes.iter().map(|route| route.model.as_str()).collect::<Vec<_>>(), vec!["openai/gpt-oss-120b", "gemini-4-neon", "glm-4.5"]);
+        assert!(plan_routes.iter().filter(|route| route.provider == "Gemini").all(|route| route.base_url == "https://generativelanguage.googleapis.com/v1beta"));
+
+        let ops = snapshot.agents.iter().find(|agent| agent.role == "Ops Manager").expect("Ops anchor");
+        assert_eq!(database.credentials_for_agent(&ops.id).expect("load Ops route")[0].model, "openai/gpt-oss-20b");
+    }
+
+    #[test]
+    fn goose_skill_plan_and_dev_cards_are_linked_and_assigned() {
+        let database = test_database();
+        database.bulk_import_keys("gsk_skill_card_test_key_123456789").expect("wire agents");
+        let skill = ".ascension/skills/ui-research.md";
+        let plan_id = database.create_task("Review the UI research", &format!("Use skill {skill} and record acceptance criteria."), None, "plan", "P2", &[])
+            .expect("create Plan card");
+        let dev_id = database.create_task("Implement the approved UI research", &format!("Implement using skill {skill}."), None, "dev", "P2", &[])
+            .expect("create Dev card");
+        database.link_skill_tasks(&plan_id, &dev_id, skill).expect("link skill cards");
+        let snapshot = database.snapshot().expect("read linked tasks");
+        let plan = snapshot.tasks.iter().find(|task| task.id == plan_id).expect("Plan card");
+        let dev = snapshot.tasks.iter().find(|task| task.id == dev_id).expect("Dev card");
+        assert!(plan.description.contains(skill) && plan.description.contains(&dev_id));
+        assert!(dev.description.contains(skill) && dev.description.contains(&plan_id));
+        assert_eq!(plan.assignee, "Sage");
+        assert_eq!(dev.assignee, "Atlas-BE");
+    }
 }

@@ -17,8 +17,7 @@
         "minWidth": 1080,
         "minHeight": 700,
         "resizable": true,
-        "center": true,
-        "decorations": false
+        "center": true
       }
     ],
     "security": {

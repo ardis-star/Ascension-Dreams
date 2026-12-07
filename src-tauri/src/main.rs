@@ -3,6 +3,7 @@
 mod commands;
 mod db;
 mod router;
+mod vault;
 mod worker;
 
 use std::{env, fs, path::PathBuf};
@@ -35,6 +36,16 @@ fn main() {
             };
 
             let database = db::Database::open(&database_path)?;
+            match database.import_startup_key_file() {
+                Ok(Some(report)) => tracing::info!(
+                    imported = report.imported,
+                    duplicates = report.duplicates,
+                    wired_agents = report.wired_agents,
+                    "one-time API-key import completed",
+                ),
+                Ok(None) => {}
+                Err(error) => tracing::error!(error = %error, "one-time API-key import failed; the import file was left available for retry"),
+            }
             let provider_router = router::ProviderRouter::new(database.clone())?;
             app.manage(commands::AppState { db: database.clone(), router: provider_router.clone() });
 
@@ -53,6 +64,7 @@ fn main() {
             commands::set_running,
             commands::detect_provider,
             commands::fetch_models,
+            commands::bulk_import_keys,
             commands::add_agent,
             commands::remove_agent,
             commands::save_agent_prompt,
