@@ -46,6 +46,21 @@ pub struct AddAgentInput {
 }
 
 #[derive(Debug, Deserialize)]
+pub struct AiUnitUpdateInput {
+    pub id: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub team: Option<String>,
+    #[serde(default)]
+    pub primary_model: Option<String>,
+    #[serde(default)]
+    pub fallback_model: Option<String>,
+    #[serde(default)]
+    pub enabled: Option<bool>,
+}
+
+#[derive(Debug, Deserialize)]
 pub struct ModelRequest {
     pub api_key: String,
     #[serde(default)]
@@ -208,6 +223,48 @@ pub async fn test_agent(app: AppHandle, state: State<'_, AppState>, id: String) 
         Ok(completion) => Ok(format!("{} / {} ms", completion.provider, completion.response_ms.round())),
         Err(error) => Err(format!("Agent test: {error:#}")),
     }
+}
+
+#[tauri::command]
+pub fn update_ai_unit(app: AppHandle, state: State<'_, AppState>, input: AiUnitUpdateInput) -> Result<(), String> {
+    let before = mutation_marker(&state.db)?;
+    state.db.update_ai_unit(
+        &input.id,
+        input.name.as_deref(),
+        input.team.as_deref(),
+        input.primary_model.as_deref(),
+        input.fallback_model.as_deref(),
+        input.enabled,
+    ).map_err(|error| format!("Update AI unit: {error:#}"))?;
+    emit_snapshot_if_mutated(&app, &state.db, before);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn test_ai_unit(app: AppHandle, state: State<'_, AppState>, id: String) -> Result<String, String> {
+    let before = mutation_marker(&state.db)?;
+    let result = state.router.test_key(&id).await;
+    emit_snapshot_if_mutated(&app, &state.db, before);
+    match result {
+        Ok(completion) => Ok(format!("{} / {} · {} ms", completion.provider, completion.model, completion.response_ms.round())),
+        Err(error) => Err(format!("AI test: {error:#}")),
+    }
+}
+
+#[tauri::command]
+pub fn create_team(app: AppHandle, state: State<'_, AppState>, name: String, purpose: String) -> Result<(), String> {
+    let before = mutation_marker(&state.db)?;
+    state.db.create_team(&name, &purpose).map_err(|error| format!("Create team: {error:#}"))?;
+    emit_snapshot_if_mutated(&app, &state.db, before);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn rename_team(app: AppHandle, state: State<'_, AppState>, old_name: String, new_name: String) -> Result<(), String> {
+    let before = mutation_marker(&state.db)?;
+    state.db.rename_team(&old_name, &new_name).map_err(|error| format!("Rename team: {error:#}"))?;
+    emit_snapshot_if_mutated(&app, &state.db, before);
+    Ok(())
 }
 
 #[tauri::command]

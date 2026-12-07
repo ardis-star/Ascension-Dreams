@@ -14,7 +14,7 @@ anyhow = "1"
 aes-gcm = "0.10"
 base64 = "0.22"
 chrono = { version = "0.4", features = ["serde"] }
-keyring = "3"
+keyring = { version = "3", features = ["linux-native-sync-persistent", "crypto-rust"] }
 libc = "0.2"
 pbkdf2 = { version = "0.12", features = ["hmac"] }
 rand = "0.8"

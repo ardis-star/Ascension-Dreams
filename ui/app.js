@@ -21,6 +21,8 @@
     keyProviderManuallySelected: false,
     busy: false,
     renderScheduled: false,
+    agentMode: "teams",
+    selectedTeam: null,
   };
 
   const roles = [
@@ -350,16 +352,141 @@
     return `<div class="content-inner">${pageHeader("Tasks", action)}${card("Work queue", renderTaskRows(tasks))}</div>`;
   }
 
+  function aiUnits() {
+    return state.snapshot.ai_units || [];
+  }
+
+  function aiTeams() {
+    return state.snapshot.teams || [];
+  }
+
+  function unitById(id) {
+    return aiUnits().find((unit) => unit.id === id);
+  }
+
+  function teamNames() {
+    const names = aiTeams().map((team) => team.name);
+    aiUnits().forEach((unit) => { if (unit.team && !names.includes(unit.team)) names.push(unit.team); });
+    return names;
+  }
+
+  function teamIcon(name) {
+    const lower = String(name || "").toLowerCase();
+    if (lower.includes("red")) return "sword";
+    if (lower.includes("blue")) return "shield";
+    return "agents";
+  }
+
+  function unitStatus(unit) {
+    const status = unit.status || (unit.enabled ? "active" : "paused");
+    return {
+      key: status,
+      label: status.toUpperCase(),
+      badge: status === "error" ? "red" : status === "paused" ? "amber" : status === "cooldown" ? "blue" : "green",
+    };
+  }
+
+  function statValue(value, suffix = "") {
+    if (value === null || value === undefined || value === "") return "—";
+    return `${value}${suffix}`;
+  }
+
+  function renderAiCard(unit) {
+    const status = unitStatus(unit);
+    const requests = unit.requests_remaining !== null && unit.requests_remaining !== undefined ? `${unit.requests_remaining}/${unit.requests_limit ?? "—"}` : "—";
+    const tokens = unit.tokens_remaining !== null && unit.tokens_remaining !== undefined ? `${unit.tokens_remaining}/${unit.tokens_limit ?? "—"}` : "—";
+    const teamOptions = teamNames().map((name) => `<option value="${escapeHtml(name)}"${name === unit.team ? " selected" : ""}>${escapeHtml(name)}</option>`).join("");
+    return `<article class="card ai-card" data-unit-card data-name="${escapeHtml(`${unit.name} ${unit.primary_model} ${unit.provider}`)}" data-provider="${escapeHtml(unit.provider)}" data-team="${escapeHtml(unit.team)}" data-status="${escapeHtml(status.key)}">
+      <div class="ai-card-head">
+        <div class="agent-identity">
+          <span class="agent-mark">${icon(teamIcon(unit.team), 18)}</span>
+          <div class="agent-identity-copy"><div class="agent-name">${escapeHtml(unit.name)}</div><div class="agent-role">${escapeHtml(unit.provider)} · ${escapeHtml(unit.agent_role || unit.routing_alias || "pool")}</div></div>
+        </div>
+        <span class="badge ${status.badge}">${escapeHtml(status.label)}</span>
+      </div>
+      <div class="ai-key-line"><span class="mono ai-masked">${escapeHtml(unit.masked || "****")}</span><span class="badge">${escapeHtml(unit.team || "Unassigned")}</span></div>
+      <div class="ai-model-grid">
+        <div><span class="ai-label">Primary</span><div class="agent-model">${escapeHtml(unit.primary_model || "—")}</div></div>
+        <div><span class="ai-label">Fallback</span><div class="agent-model">${escapeHtml(unit.fallback_model || "—")}</div></div>
+      </div>
+      <div class="ai-stats">
+        <div class="ai-stat"><b>${escapeHtml(statValue(unit.latency_ms === null || unit.latency_ms === undefined ? null : Math.round(unit.latency_ms), " ms"))}</b><span>latency</span></div>
+        <div class="ai-stat"><b>${escapeHtml(requests)}</b><span>requests</span></div>
+        <div class="ai-stat"><b>${escapeHtml(tokens)}</b><span>tokens</span></div>
+      </div>
+      <div class="ai-actions">
+        <button class="button-secondary" type="button" data-action="unit-test" data-id="${escapeHtml(unit.id)}">${icon("test", 14)}Test AI</button>
+        <button class="button-secondary" type="button" data-action="unit-toggle" data-id="${escapeHtml(unit.id)}" data-enabled="${unit.enabled ? "true" : "false"}">${icon(unit.enabled ? "pause" : "play", 14)}${unit.enabled ? "Pause" : "Enable"}</button>
+        <button class="button-secondary" type="button" data-action="unit-edit" data-id="${escapeHtml(unit.id)}">${icon("edit", 14)}Edit</button>
+        <button class="button-quiet" type="button" data-action="unit-logs" data-id="${escapeHtml(unit.id)}">Logs</button>
+        <select class="stage-select ai-team-select" data-unit-move="${escapeHtml(unit.id)}" aria-label="Move ${escapeHtml(unit.name)} to team">${teamOptions}</select>
+      </div>
+    </article>`;
+  }
+
+  function renderModeSwitch() {
+    return `<div class="mode-switch" role="tablist" aria-label="Agent management mode">
+      <button class="mode-tab${state.agentMode === "teams" ? " active" : ""}" type="button" data-action="agent-mode" data-mode="teams" role="tab" aria-selected="${state.agentMode === "teams"}">${icon("grid", 15)}Teams</button>
+      <button class="mode-tab${state.agentMode === "solo" ? " active" : ""}" type="button" data-action="agent-mode" data-mode="solo" role="tab" aria-selected="${state.agentMode === "solo"}">${icon("agents", 15)}Solo</button>
+    </div>`;
+  }
+
+  function renderTeamsGrid() {
+    const teams = aiTeams();
+    if (!teams.length) return `<div class="empty-state"><div><strong>No teams yet</strong>Create a team to start grouping your AIs.</div></div>`;
+    const cards = teams.map((team) => {
+      const health = team.total ? Math.round((team.active / team.total) * 100) : 0;
+      return `<article class="card team-card" data-action="open-team" data-team="${escapeHtml(team.name)}" tabindex="0">
+        <div class="ai-card-head">
+          <div class="agent-identity"><span class="agent-mark">${icon(teamIcon(team.name), 18)}</span><div class="agent-identity-copy"><div class="agent-name">${escapeHtml(team.name)}</div><div class="agent-role">${escapeHtml(team.routing_strategy || "balanced")} routing</div></div></div>
+          <span class="badge ${team.error ? "red" : "green"}">${team.active}/${team.total} active</span>
+        </div>
+        <p class="team-purpose">${escapeHtml(team.purpose || "No purpose set.")}</p>
+        <div class="team-health"><div class="progress-track"><div class="progress-fill" style="width:${health}%"></div></div><span class="form-note">${health}% healthy${team.error ? ` · ${team.error} error` : ""}</span></div>
+        <div class="team-card-foot"><span class="muted">${team.total} AI unit${team.total === 1 ? "" : "s"}</span><button class="button-quiet" type="button" data-action="rename-team" data-team="${escapeHtml(team.name)}">Rename</button></div>
+      </article>`;
+    }).join("");
+    return `<div class="section-head"><h2 class="section-title">Teams</h2><button class="button-secondary" type="button" data-action="team-create">${icon("plus", 14)}New team</button></div><div class="team-grid">${cards}</div>`;
+  }
+
+  function renderTeamRoster(name) {
+    const team = aiTeams().find((item) => item.name === name) || { name, purpose: "", routing_strategy: "balanced" };
+    const members = aiUnits().filter((unit) => unit.team === name);
+    const roster = members.length ? `<div class="ai-grid">${members.map(renderAiCard).join("")}</div>` : `<div class="empty-state"><div><strong>No AIs in ${escapeHtml(name)}</strong>Add an AI or move one here from the Solo roster.</div></div>`;
+    return `<div class="team-breadcrumb"><button class="button-quiet" type="button" data-action="team-back">← Back to Teams</button><span class="mono">/ ${escapeHtml(name)}</span></div>
+      <div class="team-summary card"><div><h2 class="section-title">${escapeHtml(name)}</h2><p class="team-purpose">${escapeHtml(team.purpose || "No purpose set.")}</p></div><div class="team-summary-stats"><div class="metric-tile"><div class="value">${members.filter((unit) => unit.status === "active").length}/${members.length}</div><div class="label">Active / total</div></div><div class="metric-tile"><div class="value">${escapeHtml(team.routing_strategy || "balanced")}</div><div class="label">Routing</div></div></div></div>
+      ${roster}`;
+  }
+
+  function renderSoloRoster() {
+    const units = aiUnits();
+    const providers = [...new Set(units.map((unit) => unit.provider).filter(Boolean))].sort();
+    const teams = [...new Set(units.map((unit) => unit.team).filter(Boolean))].sort();
+    const providerOptions = providers.map((provider) => `<option value="${escapeHtml(provider)}">${escapeHtml(provider)}</option>`).join("");
+    const teamOptions = teams.map((team) => `<option value="${escapeHtml(team)}">${escapeHtml(team)}</option>`).join("");
+    const filters = `<div class="filter-bar">
+      <label class="filter-search">${icon("search", 15)}<input class="field-input" id="solo-search" data-solo-search placeholder="Search by AI name, model, or provider" autocomplete="off"></label>
+      <select class="field-select" data-solo-filter="provider" aria-label="Filter by provider"><option value="">All providers</option>${providerOptions}</select>
+      <select class="field-select" data-solo-filter="team" aria-label="Filter by team"><option value="">All teams</option>${teamOptions}</select>
+      <select class="field-select" data-solo-filter="status" aria-label="Filter by status"><option value="">All statuses</option><option value="active">Active</option><option value="paused">Paused</option><option value="error">Error</option><option value="cooldown">Cooldown</option></select>
+      <span class="filter-count mono" id="solo-count">${units.length} AIs</span>
+    </div>`;
+    const roster = units.length ? `<div class="ai-grid" id="solo-roster">${units.map(renderAiCard).join("")}</div>` : "";
+    return `${filters}${roster}<div class="empty-state${units.length ? " hidden" : ""}" id="solo-empty"><div><strong>No AI units found</strong>Import keys or add an AI to populate the solo roster.</div></div>`;
+  }
+
   function renderAgents() {
-    const agents = state.snapshot.agents || [];
-    const action = `<button class="button-primary" type="button" data-action="new-agent">${icon("plus", 15)}Add agent</button>`;
-    const body = agents.length ? `<div class="agent-grid">${agents.map((agent) => `<article class="card agent-card">
-      <div class="agent-header"><div class="agent-identity"><span class="agent-mark">${icon(agent.team === "red" ? "sword" : agent.team === "blue" ? "shield" : "agents", 18)}</span><div class="agent-identity-copy"><div class="agent-name">${escapeHtml(agent.name)}</div><div class="agent-role">${escapeHtml(agent.role)}</div></div></div><span class="badge ${agent.team === "red" ? "red" : agent.team === "blue" ? "green" : "blue"}">${escapeHtml(agent.team || "agent")}</span></div>
-      <div class="agent-meta"><span class="badge">${escapeHtml(agent.provider || "Provider not set")}</span><span class="agent-model">${escapeHtml(agent.model || "Model not set")}</span></div>
-      <div class="agent-actions"><button class="button-secondary" type="button" data-action="test-agent" data-id="${escapeHtml(agent.id)}">${icon("test", 14)}Test Agent</button><span class="spacer"></span><button class="button-danger" type="button" data-action="remove-agent" data-id="${escapeHtml(agent.id)}">${icon("trash", 14)}Remove</button></div>
-      <details><summary class="button-quiet">System prompt</summary><textarea class="prompt-editor" data-agent-prompt="${escapeHtml(agent.id)}">${escapeHtml(agent.prompt || "")}</textarea><div class="form-row" style="justify-content:flex-end;margin-top:7px"><button class="button-secondary" type="button" data-action="save-prompt" data-id="${escapeHtml(agent.id)}">Save prompt</button></div></details>
-    </article>`).join("")}</div>` : `<div class="empty-state"><div><strong>No agents configured</strong>Add a role preset and provider key to start.</div></div>`;
-    return `<div class="content-inner">${pageHeader("Agents", action)}${body}</div>`;
+    const solo = state.agentMode === "solo";
+    const action = solo
+      ? `<button class="button-primary" type="button" data-action="new-agent">${icon("plus", 15)}Add AI</button>`
+      : state.selectedTeam
+        ? `<button class="button-secondary" type="button" data-action="team-back">← Back to Teams</button><button class="button-primary" type="button" data-action="new-agent">${icon("plus", 15)}Add AI to Team</button>`
+        : `<button class="button-primary" type="button" data-action="new-agent">${icon("plus", 15)}Add AI</button>`;
+    let body;
+    if (solo) body = renderSoloRoster();
+    else if (state.selectedTeam) body = renderTeamRoster(state.selectedTeam);
+    else body = renderTeamsGrid();
+    return `<div class="content-inner">${pageHeader("Agents", action)}${renderModeSwitch()}${body}</div>`;
   }
 
   function renderTelemetry() {
@@ -524,6 +651,84 @@
     $("#modal-root").innerHTML = "";
     state.modelCatalog = null;
     state.keyProviderManuallySelected = false;
+  }
+
+  function applySoloFilters() {
+    const roster = $("#solo-roster");
+    if (!roster) return;
+    const search = ($("#solo-search")?.value || "").trim().toLowerCase();
+    const provider = $('[data-solo-filter="provider"]')?.value || "";
+    const team = $('[data-solo-filter="team"]')?.value || "";
+    const status = $('[data-solo-filter="status"]')?.value || "";
+    let visible = 0;
+    $$("#solo-roster [data-unit-card]").forEach((card) => {
+      const match = (!search || card.dataset.name.toLowerCase().includes(search))
+        && (!provider || card.dataset.provider === provider)
+        && (!team || card.dataset.team === team)
+        && (!status || card.dataset.status === status);
+      card.classList.toggle("hidden", !match);
+      if (match) visible += 1;
+    });
+    const count = $("#solo-count");
+    if (count) count.textContent = `${visible} / ${roster.children.length} AIs`;
+    const empty = $("#solo-empty");
+    if (empty) empty.classList.toggle("hidden", visible > 0);
+    roster.classList.toggle("hidden", visible === 0);
+  }
+
+  function openUnitEditor(id) {
+    const unit = unitById(id);
+    if (!unit) { toast("AI unit no longer exists.", true); return; }
+    const names = teamNames();
+    if (!names.includes(unit.team)) names.push(unit.team);
+    const teamOptions = names.map((name) => `<option value="${escapeHtml(name)}"${name === unit.team ? " selected" : ""}>${escapeHtml(name)}</option>`).join("");
+    const body = `<form id="ai-unit-form" class="form-stack">
+      <input type="hidden" name="id" value="${escapeHtml(unit.id)}">
+      <label><span class="field-label">AI name</span><input class="field-input" name="name" maxlength="80" value="${escapeHtml(unit.name)}" required></label>
+      <div class="form-grid">
+        <label><span class="field-label">Team</span><select class="field-select" name="team">${teamOptions}</select></label>
+        <label><span class="field-label">Provider</span><input class="field-input" value="${escapeHtml(unit.provider)}" disabled></label>
+      </div>
+      <label><span class="field-label">Primary model</span><input class="field-input mono" name="primary_model" maxlength="200" value="${escapeHtml(unit.primary_model || "")}" placeholder="Primary model id"></label>
+      <label><span class="field-label">Fallback model</span><input class="field-input mono" name="fallback_model" maxlength="200" value="${escapeHtml(unit.fallback_model || "")}" placeholder="Fallback model id"></label>
+      <label class="priority-toggle"><input type="checkbox" name="enabled"${unit.enabled ? " checked" : ""}> Enabled (available to the failover pool)</label>
+      <div class="form-note mono">Masked key: ${escapeHtml(unit.masked || "****")} · plaintext never leaves the encrypted vault.</div>
+    </form>`;
+    const footer = `<button type="button" class="button-secondary" data-action="close-modal">Cancel</button><button class="button-primary" type="submit" form="ai-unit-form">Save AI</button>`;
+    renderModal(`Edit AI · ${unit.name}`, body, footer);
+  }
+
+  function openUnitLogs(id) {
+    const unit = unitById(id);
+    if (!unit) { toast("AI unit no longer exists.", true); return; }
+    const states = (state.snapshot.provider_states || []).filter((row) => row.provider === unit.provider && (!unit.primary_model || row.model === unit.primary_model));
+    const samples = (state.snapshot.telemetry || []).filter((row) => row.provider === unit.provider && (!unit.primary_model || row.model === unit.primary_model)).slice(0, 20);
+    const stateRows = states.length ? states.map((row) => `<tr><td class="mono">${escapeHtml(row.model)}</td><td>${row.last_status ? escapeHtml(row.last_status) : "—"}</td><td class="mono">${row.requests_remaining ?? "—"} / ${row.requests_limit ?? "—"}</td><td class="mono">${row.tokens_remaining ?? "—"} / ${row.tokens_limit ?? "—"}</td></tr>`).join("") : `<tr><td colspan="4">No provider state recorded yet.</td></tr>`;
+    const sampleRows = samples.length ? samples.map((row) => `<tr><td class="mono">${escapeHtml(row.metric)}</td><td class="mono">${escapeHtml(row.value ?? "—")}</td><td class="mono">${escapeHtml(formatDate(row.sampled_at))}</td></tr>`).join("") : `<tr><td colspan="3">No telemetry samples yet.</td></tr>`;
+    const body = `<div class="form-stack">
+      <div class="ai-logs-head"><span class="badge">${escapeHtml(unit.provider)}</span><span class="mono ai-masked">${escapeHtml(unit.masked || "****")}</span><span class="badge ${unitStatus(unit).badge}">${escapeHtml(unitStatus(unit).label)}</span></div>
+      <div><h3 class="card-title">Provider state</h3><div class="data-table-wrap"><table class="data-table"><thead><tr><th>Model</th><th>HTTP</th><th>Requests</th><th>Tokens</th></tr></thead><tbody>${stateRows}</tbody></table></div></div>
+      <div><h3 class="card-title">Recent telemetry</h3><div class="data-table-wrap"><table class="data-table"><thead><tr><th>Metric</th><th>Value</th><th>Sampled</th></tr></thead><tbody>${sampleRows}</tbody></table></div></div>
+    </div>`;
+    renderModal(`Logs · ${unit.name}`, body, `<button type="button" class="button-secondary" data-action="close-modal">Close</button>`);
+  }
+
+  function openTeamCreate() {
+    const body = `<form id="team-form" class="form-stack">
+      <label><span class="field-label">Team name</span><input class="field-input" name="name" maxlength="80" placeholder="e.g. Growth Team" required></label>
+      <label><span class="field-label">Purpose</span><textarea class="field-textarea" name="purpose" maxlength="240" placeholder="What should this team focus on?"></textarea></label>
+    </form>`;
+    renderModal("New team", body, `<button type="button" class="button-secondary" data-action="close-modal">Cancel</button><button type="submit" class="button-primary" form="team-form">Create team</button>`);
+  }
+
+  function openRenameTeam(name) {
+    const team = aiTeams().find((item) => item.name === name);
+    const body = `<form id="rename-team-form" class="form-stack">
+      <input type="hidden" name="old_name" value="${escapeHtml(name)}">
+      <label><span class="field-label">Team name</span><input class="field-input" name="name" maxlength="80" value="${escapeHtml(name)}" required></label>
+      <label><span class="field-label">Purpose</span><textarea class="field-textarea" name="purpose" maxlength="240">${escapeHtml(team?.purpose || "")}</textarea></label>
+    </form>`;
+    renderModal(`Rename team`, body, `<button type="button" class="button-secondary" data-action="close-modal">Cancel</button><button type="submit" class="button-primary" form="rename-team-form">Save team</button>`);
   }
 
   function openAddAgent() {
@@ -733,6 +938,42 @@
         await refreshSnapshot();
         toast("Security settings saved.");
       } catch (error) { toast(error.message, true); }
+    } else if (form.id === "ai-unit-form") {
+      event.preventDefault();
+      const data = new FormData(form);
+      try {
+        await call("update_ai_unit", { input: {
+          id: String(data.get("id") || ""),
+          name: String(data.get("name") || ""),
+          team: String(data.get("team") || ""),
+          primary_model: String(data.get("primary_model") || ""),
+          fallback_model: String(data.get("fallback_model") || ""),
+          enabled: data.get("enabled") === "on",
+        } });
+        closeModal();
+        await refreshSnapshot();
+        toast("AI updated.");
+      } catch (error) { toast(error.message, true); }
+    } else if (form.id === "team-form") {
+      event.preventDefault();
+      const data = new FormData(form);
+      try {
+        await call("create_team", { name: String(data.get("name") || ""), purpose: String(data.get("purpose") || "") });
+        closeModal();
+        await refreshSnapshot();
+        toast("Team created.");
+      } catch (error) { toast(error.message, true); }
+    } else if (form.id === "rename-team-form") {
+      event.preventDefault();
+      const data = new FormData(form);
+      const oldName = String(data.get("old_name") || "");
+      try {
+        await call("rename_team", { oldName, newName: String(data.get("name") || "") });
+        if (state.selectedTeam === oldName) state.selectedTeam = String(data.get("name") || "");
+        closeModal();
+        await refreshSnapshot();
+        toast("Team updated.");
+      } catch (error) { toast(error.message, true); }
     } else if (form.id === "project-form") {
       event.preventDefault();
       const data = new FormData(form);
@@ -817,6 +1058,35 @@
         toast(state.snapshot.is_running ? "Worker running." : "Worker paused.");
       } else if (action === "new-agent") {
         openAddAgent();
+      } else if (action === "agent-mode") {
+        state.agentMode = button.getAttribute("data-mode") === "solo" ? "solo" : "teams";
+        state.selectedTeam = null;
+        renderView();
+      } else if (action === "open-team") {
+        state.agentMode = "teams";
+        state.selectedTeam = button.getAttribute("data-team") || null;
+        renderView();
+      } else if (action === "team-back") {
+        state.selectedTeam = null;
+        renderView();
+      } else if (action === "team-create") {
+        openTeamCreate();
+      } else if (action === "rename-team") {
+        openRenameTeam(button.getAttribute("data-team") || "");
+      } else if (action === "unit-test") {
+        button.disabled = true;
+        const result = await call("test_ai_unit", { id: button.dataset.id });
+        await refreshSnapshot();
+        toast(`AI test complete · ${result}`);
+      } else if (action === "unit-toggle") {
+        const nextEnabled = button.dataset.enabled !== "true";
+        await call("update_ai_unit", { input: { id: button.dataset.id, enabled: nextEnabled } });
+        await refreshSnapshot();
+        toast(nextEnabled ? "AI enabled for the failover pool." : "AI paused.");
+      } else if (action === "unit-edit") {
+        openUnitEditor(button.dataset.id);
+      } else if (action === "unit-logs") {
+        openUnitLogs(button.dataset.id);
       } else if (action === "new-task") {
         openNewTask();
       } else if (action === "close-modal" || (action === "backdrop-close" && event.target === button)) {
@@ -875,6 +1145,14 @@
         renderView();
         toast("Profile photo updated.");
       } catch (error) { toast(error.message, true); }
+    } else if (target.matches("[data-unit-move]")) {
+      try {
+        await call("update_ai_unit", { input: { id: target.dataset.unitMove, team: target.value } });
+        await refreshSnapshot();
+        toast("AI reassigned.");
+      } catch (error) { toast(error.message, true); await refreshSnapshot().catch(() => {}); }
+    } else if (target.matches("[data-solo-filter]")) {
+      applySoloFilters();
     } else if (target.matches("[data-task-stage]")) {
       try {
         await call("move_task", { id: target.dataset.taskStage, stage: target.value });
@@ -886,6 +1164,10 @@
         await refreshSnapshot();
       } catch (error) { toast(error.message, true); await refreshSnapshot().catch(() => {}); }
     }
+  }
+
+  function handleInput(event) {
+    if (event.target.id === "solo-search") applySoloFilters();
   }
 
   async function boot() {
@@ -916,6 +1198,7 @@
   document.addEventListener("click", handleClick);
   document.addEventListener("submit", onSubmit);
   document.addEventListener("change", handleChange);
+  document.addEventListener("input", handleInput);
   document.addEventListener("keydown", (event) => {
     if (event.key === "Escape" && $("#modal-root .modal")) closeModal();
   });

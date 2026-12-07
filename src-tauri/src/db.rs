@@ -26,7 +26,16 @@ CREATE TABLE IF NOT EXISTS api_keys (
     key_fingerprint TEXT NOT NULL DEFAULT '',
     masked_key      TEXT NOT NULL DEFAULT '****',
     pool_order      INTEGER NOT NULL DEFAULT 0,
+    team            TEXT NOT NULL DEFAULT '',
+    fallback_model  TEXT NOT NULL DEFAULT '',
     created_at      TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);
+
+CREATE TABLE IF NOT EXISTS ai_teams (
+    name              TEXT PRIMARY KEY,
+    purpose           TEXT NOT NULL DEFAULT '',
+    routing_strategy  TEXT NOT NULL DEFAULT 'balanced',
+    created_at        TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
 );
 
 CREATE TABLE IF NOT EXISTS api_key_routes (
@@ -417,6 +426,39 @@ pub struct KeyRecord {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AiUnit {
+    pub id: String,
+    pub name: String,
+    pub provider: String,
+    pub team: String,
+    pub primary_model: String,
+    pub fallback_model: String,
+    pub masked: String,
+    pub enabled: bool,
+    pub routing_alias: String,
+    pub agent_id: Option<String>,
+    pub agent_role: String,
+    pub status: String,
+    pub last_status: Option<i64>,
+    pub latency_ms: Option<f64>,
+    pub requests_remaining: Option<i64>,
+    pub requests_limit: Option<i64>,
+    pub tokens_remaining: Option<i64>,
+    pub tokens_limit: Option<i64>,
+    pub cooldown_until: i64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AiTeam {
+    pub name: String,
+    pub purpose: String,
+    pub routing_strategy: String,
+    pub total: usize,
+    pub active: usize,
+    pub error: usize,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ProviderState {
     pub provider: String,
     pub model: String,
@@ -454,6 +496,8 @@ pub struct WorkspaceSnapshot {
     pub runs: Vec<RunRecord>,
     pub memories: Vec<MemoryNote>,
     pub keys: Vec<KeyRecord>,
+    pub ai_units: Vec<AiUnit>,
+    pub teams: Vec<AiTeam>,
     pub provider_states: Vec<ProviderState>,
     pub telemetry: Vec<TelemetryPoint>,
 }
@@ -643,12 +687,14 @@ impl Database {
         let runs = query_runs(&connection)?;
         let memories = query_memories(&connection)?;
         let keys = query_keys(&connection)?;
+        let ai_units = query_ai_units(&connection)?;
+        let teams = query_ai_teams(&connection, &ai_units)?;
         let provider_states = query_provider_states(&connection)?;
         let telemetry = query_telemetry(&connection)?;
         let user = query_user_account(&connection)?;
         Ok(WorkspaceSnapshot {
             project_path, target_url, is_running: is_running != 0, user,
-            agents, tasks, chat, logs, threats, runs, memories, keys, provider_states, telemetry,
+            agents, tasks, chat, logs, threats, runs, memories, keys, ai_units, teams, provider_states, telemetry,
         })
     }
 
@@ -764,6 +810,87 @@ impl Database {
         drop(connection);
         self.assign_waiting_tasks()?;
         Ok(report)
+    }
+
+    /// Loads one individual AI unit by key id, decrypting material only at the
+    /// moment a request is built. Used by direct per-AI testing.
+    pub fn credential_by_id(&self, key_id: &str) -> Result<StoredCredential> {
+        let connection = self.lock()?;
+        let (id, provider, model, routing_alias, base_url, stored_secret) = connection.query_row(
+            "SELECT id, provider, model_name, routing_alias, base_url, key_material FROM api_keys WHERE id = ?1 AND enabled = 1",
+            [key_id],
+            |row| Ok((
+                row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?, row.get::<_, String>(4)?, row.get::<_, String>(5)?,
+            )),
+        ).optional()?.ok_or_else(|| anyhow!("AI unit is missing or paused"))?;
+        let (secret, _) = self.vault.decrypt_or_plaintext(&stored_secret)?;
+        Ok(StoredCredential {
+            id, provider, model, routing_alias: routing_alias.clone(), agent_alias: routing_alias,
+            base_url, secret, is_primary: true, matches_agent_alias: true,
+        })
+    }
+
+    pub fn update_ai_unit(&self, id: &str, name: Option<&str>, team: Option<&str>, primary_model: Option<&str>, fallback_model: Option<&str>, enabled: Option<bool>) -> Result<()> {
+        let mut connection = self.lock()?;
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let exists: bool = transaction.query_row("SELECT EXISTS(SELECT 1 FROM api_keys WHERE id = ?1)", [id], |row| row.get(0))?;
+        if !exists { return Err(anyhow!("AI unit no longer exists")); }
+        if let Some(name) = name {
+            let name = name.trim();
+            if name.is_empty() || name.chars().count() > 80 { return Err(anyhow!("AI name must contain between 1 and 80 characters")); }
+            transaction.execute("UPDATE api_keys SET label = ?2 WHERE id = ?1", params![id, name])?;
+        }
+        if let Some(team) = team {
+            let team = team.trim();
+            if team.chars().count() > 80 { return Err(anyhow!("Team name is too long")); }
+            transaction.execute("INSERT OR IGNORE INTO ai_teams (name) VALUES (?1)", [team])?;
+            transaction.execute("UPDATE api_keys SET team = ?2 WHERE id = ?1", params![id, team])?;
+        }
+        if let Some(model) = primary_model {
+            let model = model.trim();
+            if model.chars().count() > 200 { return Err(anyhow!("Model name is too long")); }
+            transaction.execute("UPDATE api_keys SET model_name = ?2 WHERE id = ?1", params![id, model])?;
+            transaction.execute("UPDATE api_key_routes SET model_name = ?2 WHERE key_id = ?1", params![id, model])?;
+        }
+        if let Some(fallback) = fallback_model {
+            let fallback = fallback.trim();
+            if fallback.chars().count() > 200 { return Err(anyhow!("Fallback model name is too long")); }
+            transaction.execute("UPDATE api_keys SET fallback_model = ?2 WHERE id = ?1", params![id, fallback])?;
+        }
+        if let Some(enabled) = enabled {
+            transaction.execute("UPDATE api_keys SET enabled = ?2 WHERE id = ?1", params![id, bool_int(enabled)])?;
+        }
+        transaction.commit()?;
+        drop(connection);
+        self.assign_waiting_tasks()?;
+        Ok(())
+    }
+
+    pub fn create_team(&self, name: &str, purpose: &str) -> Result<()> {
+        let name = name.trim();
+        if name.is_empty() || name.chars().count() > 80 { return Err(anyhow!("Team name must contain between 1 and 80 characters")); }
+        let purpose = purpose.trim();
+        if purpose.chars().count() > 240 { return Err(anyhow!("Team purpose exceeds 240 characters")); }
+        self.lock()?.execute(
+            "INSERT INTO ai_teams (name, purpose, routing_strategy) VALUES (?1, ?2, 'balanced') ON CONFLICT(name) DO UPDATE SET purpose = excluded.purpose",
+            params![name, purpose],
+        )?;
+        Ok(())
+    }
+
+    pub fn rename_team(&self, old_name: &str, new_name: &str) -> Result<()> {
+        let old_name = old_name.trim();
+        let new_name = new_name.trim();
+        if new_name.is_empty() || new_name.chars().count() > 80 { return Err(anyhow!("Team name must contain between 1 and 80 characters")); }
+        let mut connection = self.lock()?;
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let exists: bool = transaction.query_row("SELECT EXISTS(SELECT 1 FROM ai_teams WHERE name = ?1)", [old_name], |row| row.get(0))?;
+        if !exists { return Err(anyhow!("Team no longer exists")); }
+        transaction.execute("UPDATE ai_teams SET name = ?2 WHERE name = ?1", params![old_name, new_name])?;
+        transaction.execute("UPDATE api_keys SET team = ?2 WHERE team = ?1", params![old_name, new_name])?;
+        transaction.commit()?;
+        Ok(())
     }
 
     pub fn add_agent(&self, name: &str, role: &str, provider: &str, model: &str, base_url: &str, secret: &str) -> Result<String> {
@@ -1543,6 +1670,8 @@ fn migrate(connection: &mut Connection) -> Result<()> {
         ("api_keys", "key_fingerprint TEXT NOT NULL DEFAULT ''"),
         ("api_keys", "masked_key TEXT NOT NULL DEFAULT '****'"),
         ("api_keys", "pool_order INTEGER NOT NULL DEFAULT 0"),
+        ("api_keys", "team TEXT NOT NULL DEFAULT ''"),
+        ("api_keys", "fallback_model TEXT NOT NULL DEFAULT ''"),
         ("agent_configs", "name TEXT NOT NULL DEFAULT ''"),
         ("agent_configs", "team TEXT NOT NULL DEFAULT ''"),
         ("agent_configs", "model_alias TEXT NOT NULL DEFAULT 'worker'"),
@@ -1593,6 +1722,7 @@ fn migrate(connection: &mut Connection) -> Result<()> {
     )?;
     connection.execute("UPDATE agent_configs SET name = role WHERE name = ''", [])?;
     connection.execute("UPDATE api_keys SET routing_alias = model_alias WHERE routing_alias = 'worker' AND model_alias <> 'worker'", [])?;
+    seed_default_teams(connection)?;
     // The previous prototype seeded demo data. Remove only its flagged rows; keep
     // user-authored records and all credentials.
     remove_legacy_demo_rows(connection)?;
@@ -2063,6 +2193,124 @@ fn query_keys(connection: &Connection) -> Result<Vec<KeyRecord>> {
         enabled: row.get::<_, i64>(6)? != 0,
     }))?;
     rows.collect::<rusqlite::Result<Vec<_>>>().map_err(Into::into)
+}
+
+fn default_team_for_agent(agent_team: &str) -> &'static str {
+    match agent_team {
+        "development" => "Dev Team",
+        "operations" => "Ops Team",
+        "product" | "architecture" | "security" => "Plan Team",
+        "qa" => "QA Team",
+        "red" => "Red Team",
+        "blue" => "Blue Team",
+        _ => "Unassigned",
+    }
+}
+
+fn query_ai_units(connection: &Connection) -> Result<Vec<AiUnit>> {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|duration| duration.as_secs() as i64).unwrap_or(0);
+    let rows = {
+        let mut statement = connection.prepare(
+            "SELECT k.id, k.label, k.provider, k.team, k.model_name, k.fallback_model, k.masked_key, k.enabled, k.routing_alias, a.id, COALESCE(a.role,''), COALESCE(a.team,'')
+             FROM api_keys k LEFT JOIN agent_configs a ON a.api_key_id = k.id
+             ORDER BY k.provider, k.pool_order, k.created_at, k.id",
+        )?;
+        let rows = statement.query_map([], |row| Ok((
+            row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?, row.get::<_, String>(3)?,
+            row.get::<_, String>(4)?, row.get::<_, String>(5)?, row.get::<_, String>(6)?, row.get::<_, i64>(7)? != 0,
+            row.get::<_, String>(8)?, row.get::<_, Option<String>>(9)?, row.get::<_, String>(10)?, row.get::<_, String>(11)?,
+        )))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+
+    let mut states = HashMap::<(String, String), (i64, Option<i64>, Option<i64>, Option<i64>, Option<i64>, Option<i64>)>::new();
+    {
+        let mut statement = connection.prepare("SELECT provider, model, cooldown_until, last_status, requests_remaining, requests_limit, tokens_remaining, tokens_limit FROM provider_state")?;
+        let rows = statement.query_map([], |row| Ok((
+            row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, i64>(2)?, row.get::<_, Option<i64>>(3)?,
+            row.get::<_, Option<i64>>(4)?, row.get::<_, Option<i64>>(5)?, row.get::<_, Option<i64>>(6)?, row.get::<_, Option<i64>>(7)?,
+        )))?;
+        for row in rows {
+            let (provider, model, cooldown, last_status, requests_remaining, requests_limit, tokens_remaining, tokens_limit) = row?;
+            states.insert((provider, model), (cooldown, last_status, requests_remaining, requests_limit, tokens_remaining, tokens_limit));
+        }
+    }
+
+    let mut latencies = HashMap::<(String, String), f64>::new();
+    {
+        let mut statement = connection.prepare("SELECT provider, model, value FROM telemetry_events WHERE metric = 'latency' ORDER BY sampled_at DESC")?;
+        let rows = statement.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, Option<f64>>(2)?)))?;
+        for row in rows {
+            let (provider, model, value) = row?;
+            if let Some(value) = value { latencies.entry((provider, model)).or_insert(value); }
+        }
+    }
+
+    let mut units = Vec::with_capacity(rows.len());
+    for (id, label, provider, team, model, fallback_model, masked, enabled, routing_alias, agent_id, agent_role, agent_team) in rows {
+        let primary_model = if model.trim().is_empty() { crate::router::default_model(&provider).to_owned() } else { model.clone() };
+        let resolved_team = if !team.trim().is_empty() {
+            team.clone()
+        } else if agent_id.is_some() {
+            default_team_for_agent(&agent_team).to_owned()
+        } else {
+            "Unassigned".to_owned()
+        };
+        let key = (provider.clone(), primary_model.clone());
+        let (cooldown_until, last_status, requests_remaining, requests_limit, tokens_remaining, tokens_limit) =
+            states.get(&key).copied().unwrap_or((0, None, None, None, None, None));
+        let status = if !enabled {
+            "paused"
+        } else if last_status.map(|code| code >= 400).unwrap_or(false) {
+            "error"
+        } else if cooldown_until > now {
+            "cooldown"
+        } else {
+            "active"
+        };
+        units.push(AiUnit {
+            id, name: label, provider, team: resolved_team, primary_model,
+            fallback_model, masked, enabled, routing_alias, agent_id, agent_role,
+            status: status.to_owned(), last_status, latency_ms: latencies.get(&key).copied(),
+            requests_remaining, requests_limit, tokens_remaining, tokens_limit, cooldown_until,
+        });
+    }
+    Ok(units)
+}
+
+fn query_ai_teams(connection: &Connection, units: &[AiUnit]) -> Result<Vec<AiTeam>> {
+    let mut statement = connection.prepare("SELECT name, purpose, routing_strategy FROM ai_teams ORDER BY name")?;
+    let rows = statement.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?)))?;
+    let mut teams = Vec::new();
+    for row in rows {
+        let (name, purpose, routing_strategy) = row?;
+        let members = units.iter().filter(|unit| unit.team == name).collect::<Vec<_>>();
+        teams.push(AiTeam {
+            name, purpose, routing_strategy,
+            total: members.len(),
+            active: members.iter().filter(|unit| unit.status == "active").count(),
+            error: members.iter().filter(|unit| unit.status == "error").count(),
+        });
+    }
+    Ok(teams)
+}
+
+fn seed_default_teams(connection: &Connection) -> Result<()> {
+    for (name, purpose) in [
+        ("Dev Team", "Build, ship, and maintain product code."),
+        ("Plan Team", "Strategy, architecture, and security planning."),
+        ("Ops Team", "Coordinate work and keep the CEO informed."),
+        ("QA Team", "Verify behavior, visuals, and regressions."),
+        ("Red Team", "Authorized offensive analysis and threat discovery."),
+        ("Blue Team", "Defense, detection, and hardening."),
+        ("Unassigned", "Imported keys awaiting team assignment."),
+    ] {
+        connection.execute(
+            "INSERT OR IGNORE INTO ai_teams (name, purpose, routing_strategy) VALUES (?1, ?2, 'balanced')",
+            params![name, purpose],
+        )?;
+    }
+    Ok(())
 }
 
 fn query_provider_states(connection: &Connection) -> Result<Vec<ProviderState>> {

@@ -354,6 +354,45 @@ impl ProviderRouter {
         ]).await
     }
 
+    /// Directly probes one individual AI unit by key id without routing through
+    /// an agent. The key is decrypted in-memory only for this request.
+    pub async fn test_key(&self, key_id: &str) -> Result<Completion> {
+        let db = self.db.clone();
+        let id = key_id.to_owned();
+        let credential = task::spawn_blocking(move || db.credential_by_id(&id))
+            .await.context("read API credential")??;
+        let model = route_model(&credential);
+        if model.is_empty() { return Err(anyhow!("No model is configured for {}", credential.provider)); }
+        let base_url = if credential.provider == "Gemini" {
+            GEMINI_API_BASE.to_owned()
+        } else if credential.base_url.trim().is_empty() {
+            crate::db::provider_base_url(&credential.provider)
+        } else {
+            credential.base_url.trim_end_matches('/').to_owned()
+        };
+        if base_url.is_empty() { return Err(anyhow!("No endpoint is configured for {}", credential.provider)); }
+        let messages = vec![
+            ChatMessage::text("system", "Reply with a brief connection confirmation. Do not include secrets."),
+            ChatMessage::text("user", "Connection test"),
+        ];
+        let started = Instant::now();
+        let response = self.build_request(&credential, &base_url, &model, &messages, &[])
+            .send().await.context("send AI connection test")?;
+        let response_ms = started.elapsed().as_secs_f64() * 1000.0;
+        let status = response.status();
+        if !status.is_success() {
+            return Err(anyhow!("{} returned HTTP {}", credential.provider, status.as_u16()));
+        }
+        Ok(Completion {
+            content: String::new(),
+            provider: credential.provider,
+            model,
+            input_tokens: None,
+            output_tokens: None,
+            response_ms,
+        })
+    }
+
     fn build_request(
         &self,
         credential: &StoredCredential,

@@ -216,6 +216,46 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 .gate-title{margin:0 0 19px;font-size:20px;font-weight:750;letter-spacing:-.035em;color:var(--text-soft)}
 .gate-form{display:flex;flex-direction:column;gap:14px}
 
+.mode-switch{display:inline-flex;gap:4px;padding:4px;margin:0 0 18px;border:1px solid var(--border);border-radius:12px;background:var(--card)}
+.mode-tab{display:inline-flex;align-items:center;gap:7px;min-height:32px;padding:0 14px;border:1px solid transparent;border-radius:9px;background:transparent;color:var(--muted);font-size:11px;font-weight:700;letter-spacing:.02em;transition:background var(--ease),border-color var(--ease),color var(--ease)}
+.mode-tab svg{width:15px;height:15px}
+.mode-tab:hover{color:var(--text-soft);border-color:var(--border-hover)}
+.mode-tab.active{background:var(--topbar);border-color:var(--border-active);color:var(--text-soft)}
+.section-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:4px 0 14px}
+.section-title{margin:0;color:var(--text-soft);font-size:14px;font-weight:740;letter-spacing:-.02em}
+.team-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:13px}
+.team-card{display:flex;flex-direction:column;gap:12px;min-height:190px;cursor:pointer}
+.team-card:focus-visible{outline:2px solid var(--border-active);outline-offset:2px}
+.team-purpose{margin:0;color:var(--muted);font-size:11px;line-height:1.5;min-height:33px}
+.team-health{display:flex;flex-direction:column;gap:6px}
+.team-health .progress-track{margin-bottom:2px}
+.team-card-foot{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:auto;padding-top:10px;border-top:1px solid var(--border)}
+.team-breadcrumb{display:flex;align-items:center;gap:8px;margin:0 0 12px;color:var(--muted)}
+.team-summary{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-bottom:14px}
+.team-summary-stats{display:flex;gap:10px}
+.team-summary-stats .metric-tile{min-width:120px}
+.ai-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:13px}
+.ai-card{display:flex;flex-direction:column;gap:11px}
+.ai-card-head{display:flex;align-items:flex-start;justify-content:space-between;gap:10px}
+.ai-key-line{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 10px;border:1px solid var(--border);border-radius:9px;background:var(--bg)}
+.ai-masked{color:var(--text);font-size:10px}
+.ai-model-grid{display:grid;grid-template-columns:1fr 1fr;gap:9px}
+.ai-label{display:block;margin-bottom:3px;color:var(--muted);font-size:8px;font-weight:760;letter-spacing:.1em;text-transform:uppercase}
+.ai-stats{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.ai-stat{padding:8px 9px;border:1px solid var(--border);border-radius:9px;background:var(--bg)}
+.ai-stat b{display:block;color:var(--text-soft);font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px;font-weight:700}
+.ai-stat span{display:block;margin-top:3px;color:var(--muted);font-size:8px;text-transform:uppercase;letter-spacing:.08em}
+.ai-actions{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:auto;padding-top:10px;border-top:1px solid var(--border)}
+.ai-actions .button-secondary,.ai-actions .button-quiet{min-height:30px;padding:0 9px;font-size:10px}
+.ai-team-select{width:auto;min-width:120px;margin-left:auto;min-height:30px}
+.filter-bar{display:flex;flex-wrap:wrap;align-items:center;gap:9px;margin:0 0 16px;padding:11px;border:1px solid var(--border);border-radius:12px;background:var(--card)}
+.filter-search{position:relative;display:flex;align-items:center;gap:8px;flex:1;min-width:200px;color:var(--muted)}
+.filter-search svg{position:absolute;left:11px;width:15px;height:15px;pointer-events:none}
+.filter-search .field-input{padding-left:34px}
+.filter-bar .field-select{width:auto;min-width:140px}
+.filter-count{color:var(--muted);font-size:10px;white-space:nowrap}
+.ai-logs-head{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+
 .mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
 .muted{color:var(--muted)}
 .green-text{color:var(--text)}.amber-text{color:var(--text)}.blue-text{color:var(--text)}.red-text{color:var(--text)}
@@ -223,3 +263,5 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 @media(max-width:1050px){.brand{min-width:180px}.project-control{max-width:32vw}.ops-drawer{width:0;flex-basis:0;opacity:0;overflow:hidden;border-left:0}.dashboard-grid{grid-template-columns:1fr}.dashboard-grid.three{grid-template-columns:1fr 1fr}.dashboard-grid.three .card:last-child{grid-column:auto}.settings-grid{grid-template-columns:1fr}.profile-grid{grid-template-columns:1fr}}
 @media(max-width:720px){.topbar{gap:9px;padding:0 10px}.brand{min-width:0;font-size:12px}.brand-mark{width:27px;height:27px}.project-control{min-width:0;max-width:none;flex:1}.project-path{max-width:100px}.user-pill{padding:0 8px}.user-name{max-width:70px}.run-button{width:37px;padding:0;font-size:0}.run-button svg{width:17px;height:17px}.rail{width:54px;flex-basis:54px;padding:12px 5px}.rail-button{width:40px;height:40px}.content{padding:20px 13px 28px}.page-title{font-size:20px}.kpi-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.kpi-card{min-height:94px;padding:12px}.dashboard-grid.three{grid-template-columns:1fr}.dashboard-grid.three .card:last-child{grid-column:auto}.agent-grid{grid-template-columns:1fr}.form-grid{grid-template-columns:1fr}.advanced-panel{grid-template-columns:1fr}.metrics-row{grid-template-columns:1fr 1fr}.finding-card{grid-template-columns:80px minmax(0,1fr)}.finding-card>.timestamp{grid-column:2}.page-header{align-items:flex-start}.page-actions{flex-wrap:wrap;justify-content:flex-end}.donut-wrap{gap:8px}.donut-chart{width:108px;height:108px;flex-basis:108px}}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{scroll-behavior:auto!important;animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}}
+@media(max-width:1280px){.team-grid,.ai-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:720px){.team-grid,.ai-grid{grid-template-columns:1fr}.team-summary{flex-direction:column;align-items:flex-start}.filter-bar{align-items:stretch}.filter-search{min-width:0}.filter-bar .field-select{width:100%}}
