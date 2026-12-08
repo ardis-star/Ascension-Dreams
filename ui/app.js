@@ -26,6 +26,11 @@
     brainTab: "project",
     brainTeam: "Dev",
     managerSending: false,
+    managerSession: null,
+    managerMessages: [],
+    historyOpen: false,
+    drawerWide: false,
+    lastManagerPrompt: "",
   };
 
   const roles = [
@@ -138,6 +143,8 @@
     bolt: '<path d="m13 2-9 12h7l-1 8 10-13h-7l.5-7Z"/>',
     trash: '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>',
     edit: '<path d="m4 16.5-.8 4.3 4.3-.8L19 8.5 15.5 5 4 16.5Z"/><path d="m13.5 7 3.5 3.5"/>',
+    copy: '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/>',
+    refresh: '<path d="M20 11a8 8 0 0 0-14.2-4.6L4 8M4 4v4h4M4 13a8 8 0 0 0 14.2 4.6L20 16M20 20v-4h-4"/>',
     test: '<path d="M5 4h14M7 4v5l5 4 5-4V4M12 13v7M8 20h8"/>',
     alert: '<path d="m12 3 9 16H3l9-16Z"/><path d="M12 9v4M12 16h.01"/>',
     shieldCheck: '<path d="M12 3 19 6v5.2c0 4.5-3 7.7-7 9.8-4-2.1-7-5.3-7-9.8V6l7-3Z"/><path d="m9 12 2 2 4-4"/>',
@@ -173,17 +180,54 @@
     }
   }
 
+  function managerComposerFocused() {
+    const active = document.activeElement;
+    return !!active && active.matches?.("[data-manager-composer] textarea");
+  }
+
+  function adoptSnapshot(snap) {
+    const next = JSON.stringify(snap);
+    if (next === state.lastSnapshotString) return;
+    state.lastSnapshotString = next;
+    state.snapshot = snap;
+    ensureManagerSession();
+    // Pause telemetry-driven DOM rebuilds while the founder is typing or a
+    // Manager turn is in flight so the composer never loses focus mid-word.
+    if (state.managerSending || managerComposerFocused()) return;
+    if (state.managerSession) {
+      loadManagerMessages(state.managerSession).then(() => scheduleRender()).catch(() => {});
+    }
+    scheduleRender();
+  }
+
   async function refreshSnapshot() {
     if (!invoke) return;
     try {
       const snap = await call("get_snapshot");
-      const next = JSON.stringify(snap);
-      if (next === state.lastSnapshotString) return;
-      state.lastSnapshotString = next;
-      state.snapshot = snap;
-      scheduleRender();
+      adoptSnapshot(snap);
     } catch (error) {
       // ignore snapshot refresh failures silently
+    }
+  }
+
+  function managerSessions() {
+    return state.snapshot?.manager_chat_sessions || [];
+  }
+
+  function ensureManagerSession() {
+    const sessions = managerSessions();
+    if (!state.managerSession || !sessions.some((session) => session.id === state.managerSession)) {
+      state.managerSession = sessions[0]?.id || null;
+    }
+  }
+
+  async function loadManagerMessages(sessionId) {
+    if (!invoke || !sessionId) { state.managerMessages = []; return; }
+    try {
+      const messages = await call("get_manager_chat_messages", { sessionId });
+      state.managerMessages = Array.isArray(messages) ? messages : [];
+    } catch (error) {
+      state.managerMessages = [];
     }
   }
 
@@ -418,37 +462,36 @@
     return `${value}${suffix}`;
   }
 
-  function renderAiCard(unit) {
+  function aiDisplayName(unit) { return (unit.display_name || "").trim() || unit.name; }
+  function aiAvatar(unit) {
+    const data = (unit.avatar_data || "").trim();
+    if (data) return `<img class="avatar-photo" src="${escapeHtml(data)}" alt="">`;
+    const monogram = String(aiDisplayName(unit)).trim().charAt(0).toUpperCase() || "A";
+    return `<span class="emblem-initials">${escapeHtml(monogram)}</span>`;
+  }
+  function renderAiRow(unit) {
     const status = unitStatus(unit);
     const requests = unit.requests_remaining !== null && unit.requests_remaining !== undefined ? `${unit.requests_remaining}/${unit.requests_limit ?? "—"}` : "—";
     const tokens = unit.tokens_remaining !== null && unit.tokens_remaining !== undefined ? `${unit.tokens_remaining}/${unit.tokens_limit ?? "—"}` : "—";
+    const latency = unit.latency_ms === null || unit.latency_ms === undefined ? "—" : `${Math.round(unit.latency_ms)} ms`;
     const teamOptions = teamNames().map((name) => `<option value="${escapeHtml(name)}"${name === unit.team ? " selected" : ""}>${escapeHtml(name)}</option>`).join("");
-    return `<article class="card ai-card" data-unit-card data-name="${escapeHtml(`${unit.name} ${unit.primary_model} ${unit.provider}`)}" data-provider="${escapeHtml(unit.provider)}" data-team="${escapeHtml(unit.team)}" data-status="${escapeHtml(status.key)}">
-      <div class="ai-card-head">
-        <div class="agent-identity">
-          <span class="agent-mark">${icon(teamIcon(unit.team), 18)}</span>
-          <div class="agent-identity-copy"><div class="agent-name">${escapeHtml(unit.name)}</div><div class="agent-role">${escapeHtml(unit.provider)} · ${escapeHtml(unit.agent_role || unit.routing_alias || "pool")}</div></div>
-        </div>
-        <div class="agent-meta" style="justify-content:flex-end">${status.key === "standby_ready" ? '<span class="badge standby-badge">STANDBY READY</span>' : ""}${unit.sub_role ? `<span class="badge tier-badge">${escapeHtml(String(unit.sub_role).replaceAll("_"," ").toUpperCase())}</span>` : ""}${renderTierBadge(unit.capability_tier)}<span class="badge ${status.badge}">${escapeHtml(status.label)}</span></div>
-      </div>
-      <div class="ai-key-line"><span class="mono ai-masked">${escapeHtml(unit.masked || "****")}</span><span class="badge">${escapeHtml(unit.team || "Unassigned")}</span></div>
-      <div class="ai-model-grid">
-        <div><span class="ai-label">Primary</span><div class="agent-model">${escapeHtml(unit.primary_model || "—")}</div></div>
-        <div><span class="ai-label">Fallback</span><div class="agent-model">${escapeHtml(unit.fallback_model || "—")}</div></div>
-      </div>
-      <div class="ai-stats">
-        <div class="ai-stat"><b>${escapeHtml(statValue(unit.latency_ms === null || unit.latency_ms === undefined ? null : Math.round(unit.latency_ms), " ms"))}</b><span>latency</span></div>
-        <div class="ai-stat"><b>${escapeHtml(requests)}</b><span>requests</span></div>
-        <div class="ai-stat"><b>${escapeHtml(tokens)}</b><span>tokens</span></div>
-      </div>
-      <div class="ai-actions">
-        <button class="button-secondary" type="button" data-action="unit-test" data-id="${escapeHtml(unit.id)}">${icon("test", 14)}Test AI</button>
-        <button class="button-secondary" type="button" data-action="unit-toggle" data-id="${escapeHtml(unit.id)}" data-enabled="${unit.enabled ? "true" : "false"}">${icon(unit.enabled ? "pause" : "play", 14)}${unit.enabled ? "Pause" : "Enable"}</button>
-        <button class="button-secondary" type="button" data-action="unit-edit" data-id="${escapeHtml(unit.id)}">${icon("edit", 14)}Edit</button>
-        <button class="button-quiet" type="button" data-action="unit-logs" data-id="${escapeHtml(unit.id)}">Logs</button>
-        <select class="stage-select ai-team-select" data-unit-move="${escapeHtml(unit.id)}" aria-label="Move ${escapeHtml(unit.name)} to team">${teamOptions}</select>
-      </div>
-    </article>`;
+    const displayName = aiDisplayName(unit);
+    const subtitle = `${escapeHtml(unit.provider)} · ${escapeHtml(unit.primary_model || "—")}`;
+    const statusWord = status.key === "standby_ready" ? "Standby" : status.key === "active" ? "Active" : status.key === "cooldown" || status.key === "quota_exhausted" ? "Cooldown" : status.key === "paused" ? "Paused" : "Standby";
+    return `<tr class="ai-row" data-unit-card data-name="${escapeHtml(`${displayName} ${unit.primary_model} ${unit.provider}`)}" data-provider="${escapeHtml(unit.provider)}" data-team="${escapeHtml(unit.team)}" data-status="${escapeHtml(status.key)}">
+      <td class="ai-cell-ai"><span class="ai-avatar">${aiAvatar(unit)}</span><span class="ai-name-block"><span class="ai-name">${escapeHtml(displayName)}</span><span class="ai-sub ai-cell-sub">${subtitle}</span></span></td>
+      <td class="ai-cell-team"><select class="stage-select ai-team-select" data-unit-move="${escapeHtml(unit.id)}" aria-label="Move ${escapeHtml(displayName)} to team">${teamOptions}</select></td>
+      <td class="ai-cell-tier">${renderTierBadge(unit.capability_tier)}</td>
+      <td class="ai-cell-status"><span class="status-dot ${status.badge}"></span>${escapeHtml(statusWord)}</td>
+      <td class="ai-cell-num mono">${escapeHtml(latency)}</td>
+      <td class="ai-cell-num mono">${escapeHtml(String(requests))}</td>
+      <td class="ai-cell-num mono">${escapeHtml(String(tokens))}</td>
+      <td class="ai-cell-actions"><button class="button-quiet" type="button" data-action="unit-test" data-id="${escapeHtml(unit.id)}" title="Test">Test</button><button class="button-quiet" type="button" data-action="unit-toggle" data-id="${escapeHtml(unit.id)}" data-enabled="${unit.enabled ? "true" : "false"}" title="Pause/Enable">${unit.enabled ? "Pause" : "Enable"}</button><button class="button-quiet" type="button" data-action="unit-edit" data-id="${escapeHtml(unit.id)}" title="Edit">Edit</button><button class="button-quiet" type="button" data-action="unit-logs" data-id="${escapeHtml(unit.id)}" title="Logs">Logs</button></td>
+    </tr>`;
+  }
+  function renderAiTable(units) {
+    const rows = units.map(renderAiRow).join("");
+    return `<div class="ai-table-wrap"><table class="data-table ai-table"><thead><tr><th class="ai-col-ai">AI</th><th class="ai-col-team">TEAM</th><th class="ai-col-tier">TIER</th><th class="ai-col-status">STATUS</th><th class="ai-col-latency">LATENCY</th><th class="ai-col-requests">REQUESTS</th><th class="ai-col-tokens">TOKENS</th><th class="ai-col-actions">ACTIONS</th></tr></thead><tbody>${rows}</tbody></table></div>`;
   }
 
   function renderModeSwitch() {
@@ -479,7 +522,7 @@
   function renderTeamRoster(name) {
     const team = aiTeams().find((item) => item.name === name) || { name, purpose: "", routing_strategy: "balanced" };
     const members = aiUnits().filter((unit) => unit.team === name);
-    const roster = members.length ? `<div class="ai-grid">${members.map(renderAiCard).join("")}</div>` : `<div class="empty-state"><div><strong>No AIs in ${escapeHtml(name)}</strong>Add an AI or move one here from the Solo roster.</div></div>`;
+    const roster = members.length ? renderAiTable(members) : `<div class="empty-state"><div><strong>No AIs in ${escapeHtml(name)}</strong>Add an AI or move one here from the Solo roster.</div></div>`;
     const boundNote = name === "QA Team"
       ? (members.length > 3 ? `Scaled (${members.length})` : "3/3 Standard")
       : (name === "Red Team" || name === "Blue Team") ? "Bounds 3–5" : "";
@@ -501,7 +544,7 @@
       <select class="field-select" data-solo-filter="status" aria-label="Filter by status"><option value="">All statuses</option><option value="active">Active</option><option value="paused">Paused</option><option value="error">Error</option><option value="cooldown">Cooldown</option></select>
       <span class="filter-count mono" id="solo-count">${units.length} AIs</span>
     </div>`;
-    const roster = units.length ? `<div class="ai-grid" id="solo-roster">${units.map(renderAiCard).join("")}</div>` : "";
+    const roster = units.length ? `<div id="solo-roster">${renderAiTable(units)}</div>` : "";
     return `${filters}${roster}<div class="empty-state${units.length ? " hidden" : ""}" id="solo-empty"><div><strong>No AI units found</strong>Import keys or add an AI to populate the solo roster.</div></div>`;
   }
 
@@ -644,21 +687,232 @@
     </div>`).join("");
   }
 
+  function inlineMarkdown(value) {
+    let text = escapeHtml(value ?? "");
+    text = text.replace(/`([^`]+)`/g, '<code class="md-inline">$1</code>');
+    text = text.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+    text = text.replace(/(^|[^*])\*([^*\n]+)\*/g, "$1<em>$2</em>");
+    return text;
+  }
+
+  function markdownBlocks(value) {
+    const lines = String(value ?? "").replace(/\r/g, "").split("\n");
+    let html = "";
+    let list = [];
+    const flush = () => {
+      if (!list.length) return;
+      html += `<ul class="md-list">${list.map((item) => `<li>${item}</li>`).join("")}</ul>`;
+      list = [];
+    };
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (!trimmed) { flush(); continue; }
+      const bullet = trimmed.match(/^[-*]\s+(.*)$/) || trimmed.match(/^\d+\.\s+(.*)$/);
+      if (bullet) { list.push(inlineMarkdown(bullet[1])); continue; }
+      flush();
+      const heading = trimmed.match(/^#{1,4}\s+(.*)$/);
+      if (heading) { html += `<div class="md-heading">${inlineMarkdown(heading[1])}</div>`; continue; }
+      html += `<p class="md-p">${inlineMarkdown(trimmed)}</p>`;
+    }
+    flush();
+    return html;
+  }
+
+  function renderMarkdown(value) {
+    const parts = String(value ?? "").split("```");
+    return parts.map((segment, index) => {
+      if (index % 2 === 1) {
+        const normalized = segment.replace(/^\n/, "");
+        const newline = normalized.indexOf("\n");
+        const code = newline >= 0 ? normalized.slice(newline + 1) : normalized;
+        return `<div class="md-code"><button class="md-copy" type="button" data-action="copy-code">Copy</button><pre><code>${escapeHtml(code.replace(/\n$/, ""))}</code></pre></div>`;
+      }
+      return markdownBlocks(segment);
+    }).join("");
+  }
+
+  function friendlyToolLabel(name) {
+    return String(name || "tool").replaceAll("_", " ");
+  }
+
+  function toolSummary(call, resultRaw) {
+    const name = call?.name || "tool";
+    let data = null;
+    try { data = JSON.parse(String(resultRaw || "")); } catch (error) { data = null; }
+    const ok = !(data && data.ok === false);
+    const args = call?.arguments || {};
+    let label = friendlyToolLabel(name);
+    if (name === "fleet_status") {
+      const status = data?.status || {};
+      label = `Checked fleet status · ${status.active ?? 0} active, ${status.standby_ready ?? 0} standby`;
+    } else if (name === "fleet_wake_standby") {
+      const count = Array.isArray(data?.woken) ? data.woken.length : 0;
+      label = `Woke ${count} standby AI${count === 1 ? "" : "s"} into ${args.team || "team"}`;
+    } else if (name === "fleet_assign") {
+      label = `Assigned an AI to ${args.team || "team"}`;
+    } else if (name === "fleet_pause") {
+      label = `${args.paused === false ? "Resumed" : "Paused"} ${args.ai_id || "AI slot"}`;
+    } else if (name === "todo_create") {
+      label = `Created TODO · ${args.title || "work item"}`;
+    } else if (name === "todo_update") {
+      label = `Updated TODO${args.status ? ` · ${String(args.status).replaceAll("_", " ")}` : ""}`;
+    } else if (name === "todo_list") {
+      label = `Listed shared TODOs · ${data?.count ?? 0}`;
+    } else if (name === "schedule_meeting") {
+      label = `Scheduled meeting · ${args.title || "strategy sync"}`;
+    } else if (name === "prepare_meeting") {
+      label = "Prepared meeting brief";
+    } else if (name === "complete_meeting") {
+      label = "Ended meeting and handed off to Plan";
+    } else if (name === "hdd_write") {
+      label = `Remembered · ${args.key || args.category || "fact"}`;
+    } else if (name === "hdd_search") {
+      label = `Searched HDD · ${data?.count ?? 0} match(es)`;
+    } else if (name === "inspect_errors_and_logs") {
+      label = "Inspected errors and logs";
+    } else if (name === "directive_to_team") {
+      label = `Directed ${args.team || "team"}`;
+    }
+    return { label, ok };
+  }
+
+  function renderToolPills(entry) {
+    const calls = entry.tool_calls || [];
+    const results = entry.tool_results || [];
+    if (!calls.length) return `<span class="tool-pill">${escapeHtml(entry.content || "tool")}</span>`;
+    return calls.map((call, index) => {
+      const raw = results[index]?.result || "";
+      const { label, ok } = toolSummary(call, raw);
+      return `<details class="tool-details"><summary class="tool-pill${ok ? "" : " failed"}">${escapeHtml(label)}</summary><pre class="tool-result">${escapeHtml(raw || "no output")}</pre></details>`;
+    }).join("");
+  }
+
   function renderManagerMessage(entry) {
     if (entry.role === "tool") {
-      const calls = entry.tool_calls || [];
-      const results = entry.tool_results || [];
-      const pills = calls.length
-        ? calls.map((call, index) => {
-            const result = results[index]?.result || "";
-            const ok = !String(result).includes('"ok\":false');
-            return `<details><summary class="tool-pill${ok ? "" : " failed"}">${escapeHtml(call.name || "tool")}</summary><pre class="tool-result">${escapeHtml(result || "no output")}</pre></details>`;
-          }).join("")
-        : `<span class="tool-pill">${escapeHtml(entry.content || "tool")}</span>`;
-      return `<article class="manager-msg tool"><div class="role">Tool execution</div><div class="tool-stack">${pills}</div><div class="time">${escapeHtml(formatDate(entry.created_at))}</div></article>`;
+      return `<article class="manager-msg tool"><div class="role">Tool execution</div><div class="tool-stack">${renderToolPills(entry)}</div><div class="time">${escapeHtml(formatDate(entry.created_at))}</div></article>`;
     }
-    const role = entry.role === "user" ? "You" : entry.role === "system" ? "System" : "Manager";
-    return `<article class="manager-msg ${entry.role === "user" ? "user" : ""}"><div class="role">${role}</div><div class="body">${escapeHtml(entry.content || "")}</div><div class="time">${escapeHtml(formatDate(entry.created_at))}</div></article>`;
+    const isUser = entry.role === "user";
+    const role = isUser ? "You" : entry.role === "system" ? "System" : "Manager";
+    const actions = `<div class="msg-actions"><button class="msg-action" type="button" data-action="manager-copy" data-id="${escapeHtml(entry.id || "")}" aria-label="Copy message" title="Copy">${icon("copy", 12)}</button>${isUser ? "" : `<button class="msg-action" type="button" data-action="manager-regenerate" aria-label="Regenerate reply" title="Regenerate">${icon("refresh", 12)}</button>`}<button class="msg-action" type="button" data-action="manager-message-delete" data-id="${escapeHtml(entry.id || "")}" aria-label="Delete message" title="Delete">${icon("trash", 12)}</button></div>`;
+    return `<article class="manager-msg ${isUser ? "user" : ""}" data-message-id="${escapeHtml(entry.id || "")}"><div class="role">${role}</div><div class="body md">${renderMarkdown(entry.content)}</div><div class="time">${escapeHtml(formatDate(entry.created_at))}</div>${actions}</article>`;
+  }
+
+  function thinkingBubble() {
+    return `<article class="manager-msg thinking manager-thinking"><div class="role">Manager</div><div class="body"><span class="thinking-dots"><span></span><span></span><span></span></span> Thinking...</div></article>`;
+  }
+
+  function managerComposer(formId, placeholder) {
+    return `<form id="${formId}" class="chat-compose" data-manager-composer><textarea name="message" rows="1" maxlength="8000" placeholder="${escapeHtml(placeholder)}" data-preserve="manager-message-${formId}"></textarea><div class="composer-foot"><span class="composer-hint">Enter to send · Shift+Enter newline · / commands</span><span class="composer-actions"><button class="button-quiet manager-stop hidden" type="button" data-action="manager-stop">Stop</button><button class="button-primary" type="submit">${icon("send", 14)}Send</button></span></div><div class="slash-menu hidden"></div></form>`;
+  }
+
+  const slashCommands = [
+    ["/status", "Fleet, cooldowns, and TODO status", "Give me a quick status: fleet active and standby counts, any cooldowns or quota issues, and the top shared TODO."],
+    ["/wake", "Wake a standby AI into Dev", "Wake one standby AI into Dev so the team has more capacity, then tell me who joined."],
+    ["/call", "Schedule and prep a strategy call", "Schedule a strategy sync meeting now with Manager, Plan, Dev, and QA, then prep it so I can join."],
+    ["/hdd", "Search durable remembered facts", "Search the Manager HDD for the most important durable facts you remember about me and this project."],
+    ["/clear", "Clear this chat session", ""],
+  ];
+
+  function renderSlashMenu(filter = "") {
+    const query = String(filter || "").toLowerCase();
+    const rows = slashCommands.filter(([command, description]) => !query || command.startsWith(query) || description.toLowerCase().includes(query.slice(1)));
+    if (!rows.length) return "";
+    return rows.map(([command, description]) => `<button class="slash-item" type="button" data-action="slash-command" data-command="${escapeHtml(command)}"><code>${escapeHtml(command)}</code><span>${escapeHtml(description)}</span></button>`).join("");
+  }
+
+  function autoGrowComposer(textarea) {
+    if (!textarea) return;
+    textarea.style.height = "auto";
+    textarea.style.height = `${Math.min(140, Math.max(42, textarea.scrollHeight))}px`;
+  }
+
+  function focusManagerComposer() {
+    const form = $("#manager-page-form") || $("#manager-chat-form");
+    const textarea = form?.querySelector("textarea[name='message']");
+    if (textarea) { textarea.focus(); autoGrowComposer(textarea); }
+  }
+
+  async function copyText(text) {
+    const value = String(text ?? "");
+    try {
+      if (navigator.clipboard?.writeText) { await navigator.clipboard.writeText(value); }
+      else {
+        const area = document.createElement("textarea");
+        area.value = value;
+        area.style.position = "fixed";
+        area.style.opacity = "0";
+        document.body.appendChild(area);
+        area.select();
+        document.execCommand("copy");
+        area.remove();
+      }
+      toast("Copied.");
+    } catch (error) {
+      toast("Could not copy.", true);
+    }
+  }
+
+  function managerFeedForForm(form) {
+    const card = form.closest(".manager-chat-card");
+    if (card) return card.querySelector("#manager-feed");
+    const drawer = form.closest(".ops-drawer");
+    return drawer ? drawer.querySelector("#drawer-feed") : null;
+  }
+
+  function updateManagerStop() {
+    $$("[data-action='manager-stop']").forEach((button) => button.classList.toggle("hidden", !state.managerSending));
+  }
+
+  function renderManagerSurfaces() {
+    if (state.view === "manager") renderView();
+    renderDrawer();
+  }
+
+  async function submitManagerMessage(form) {
+    const textarea = form.querySelector("textarea[name='message']");
+    const message = String(textarea?.value || "").trim();
+    if (!message || state.managerSending) return;
+    state.lastManagerPrompt = message;
+    state.managerSending = true;
+    state.historyOpen = false;
+    const sessionId = state.managerSession || "default";
+    const feed = managerFeedForForm(form);
+    if (feed) {
+      feed.insertAdjacentHTML("beforeend", renderManagerMessage({ role: "user", content: message, created_at: new Date().toISOString() }));
+      feed.insertAdjacentHTML("beforeend", thinkingBubble());
+      feed.scrollTop = feed.scrollHeight;
+    }
+    if (textarea) { textarea.value = ""; autoGrowComposer(textarea); }
+    $$(".slash-menu").forEach((menu) => menu.classList.add("hidden"));
+    updateManagerStop();
+    try {
+      await call("send_manager_message", { message, sessionId });
+      await loadManagerMessages(sessionId);
+      await refreshSnapshot();
+    } catch (error) {
+      toast(error.message, true);
+      await refreshSnapshot().catch(() => {});
+    } finally {
+      state.managerSending = false;
+      updateManagerStop();
+      renderManagerSurfaces();
+      const nextForm = $(`#${form.id}`);
+      const nextArea = nextForm?.querySelector("textarea[name='message']");
+      if (nextArea) { nextArea.focus(); autoGrowComposer(nextArea); }
+      const nextFeed = nextForm ? managerFeedForForm(nextForm) : null;
+      if (nextFeed) nextFeed.scrollTop = nextFeed.scrollHeight;
+    }
+  }
+
+  async function regenerateManagerReply() {
+    if (state.managerSending) return;
+    const lastUser = [...(state.managerMessages || [])].reverse().find((entry) => entry.role === "user");
+    if (!lastUser) { toast("Nothing to regenerate yet.", true); return; }
+    const form = $("#manager-page-form") || $("#manager-chat-form");
+    const textarea = form?.querySelector("textarea[name='message']");
+    if (!form || !textarea) return;
+    textarea.value = lastUser.content || "";
+    await submitManagerMessage(form);
   }
 
   function renderManager() {
@@ -677,25 +931,28 @@
       ? hdd.slice(0, 8).map((entry) => `<div class="hdd-row"><div class="hdd-cat">${escapeHtml(entry.category)}</div><div class="hdd-key">${escapeHtml(entry.key)} <span class="muted">· importance ${escapeHtml(entry.importance)}</span></div><div class="hdd-content">${escapeHtml(entry.content)}</div><div class="todo-actions"><button class="button-quiet" type="button" data-action="hdd-delete" data-id="${escapeHtml(entry.id)}">Delete</button></div></div>`).join("")
       : `<div class="form-note">Nothing remembered yet. Your Manager writes durable facts here automatically.</div>`;
     const opsRows = (snapshot.manager_tool_feed || []).slice(-12).reverse().map((entry) => `<details><summary class="tool-pill">${escapeHtml(entry.name || "tool")}</summary><pre class="tool-result">${escapeHtml(JSON.stringify(entry, null, 2))}</pre></details>`).join("") || `<div class="form-note">No tool calls yet.</div>`;
-    const headerAction = `<select class="field-select" data-manager-slot aria-label="Manager AI slot" style="max-width:280px"><option value="">${settings.ai_key_id ? "Auto (heavy reasoning)" : "Auto (heavy reasoning)"}</option>${slotOptions}</select><button class="button-quiet" type="button" data-action="manager-clear" title="Clear conversation">${icon("trash", 14)}Clear</button>`;
-    return `<div class="content-inner">${pageHeader("Manager", headerAction)}
+    const headerAction = `<select class="field-select" data-manager-slot aria-label="Manager AI slot" style="max-width:280px"><option value="">Auto (heavy reasoning)</option>${slotOptions}</select><button class="button-quiet" type="button" data-action="manager-clear" title="Clear conversation">${icon("trash", 14)}Clear</button>`;
+    ensureManagerSession();
+    const entries = Array.isArray(state.managerMessages) ? state.managerMessages : [];
+    const feed = entries.length
+      ? entries.map((entry) => renderManagerMessage(entry)).join("")
+      : `<div class="empty-state"><div><strong>Ops chat is ready</strong>Ask your Manager anything, or use /status, /wake, /call, /hdd.</div></div>`;
+    return `<div class="content-inner">${pageHeader("Ops Manager", headerAction)}
       <div class="manager-layout">
         <section class="card manager-chat-card">
           <div class="manager-chat-head"><div class="drawer-title">${icon("crown", 16)}${escapeHtml(settings.display_name || "Right-Hand Man")}</div><span class="badge">${stateLabel}</span></div>
-          <div class="manager-chat-scroll" id="manager-feed">
-            <div class="empty-state"><div><strong>Executive Operations &amp; Context</strong>Live state, context inspector, and tool feed below.</div></div>
-            <div class="manager-drawer">
-              ${card("Live State Banner", `<div class="pulse-grid"><div class="pulse-tile"><b>${escapeHtml(stateLabel)}</b><span>Manager state</span></div><div class="pulse-tile"><b>${escapeHtml(settings.ai_key_id ? "pinned" : "auto")}</b><span>Model/provider</span></div><div class="pulse-tile"><b>${escapeHtml(snapshot.active_directive || "none")}</b><span>Active directive</span></div></div>`)}
-              ${card("Currently Looking At", `<div class="workspace-pill">${icon("folder", 13)}<span>${escapeHtml(snapshot.project_path || "No workspace selected")}</span></div><div class="form-note" style="margin-top:8px">Active files: ${escapeHtml((snapshot.active_files || []).join(", ") || "none")}</div><div class="form-note">Shared TODO in focus: ${escapeHtml((snapshot.focused_todo_id || "none"))}</div><pre class="prompt-block">${escapeHtml(snapshot.active_manifest_summary || "No compiled manifest yet")}</pre>`)}
-              ${card("Real-Time Operations &amp; Watchdog Feed", `<div class="tool-stack">${opsRows}</div>`)}
-            </div>
-          </div>
+          ${managerSessionBar(false)}
+          <div class="manager-chat-scroll" id="manager-feed">${feed}</div>
+          ${managerComposer("manager-page-form", "Message the Ops Manager...")}
         </section>
         <aside class="manager-drawer">
+          ${card("Live State Banner", `<div class="pulse-grid"><div class="pulse-tile"><b>${escapeHtml(stateLabel)}</b><span>Manager state</span></div><div class="pulse-tile"><b>${escapeHtml(settings.ai_key_id ? "pinned" : "auto")}</b><span>Model/provider</span></div><div class="pulse-tile"><b>${escapeHtml(snapshot.active_directive || "none")}</b><span>Active directive</span></div></div>`)}
           ${card("Live company pulse", `<div class="pulse-grid"><div class="pulse-tile"><b>${escapeHtml(fleet.active ?? 0)}</b><span>Active in teams</span></div><div class="pulse-tile"><b>${escapeHtml(fleet.standby_ready ?? 0)}</b><span>Standby reserve</span></div><div class="pulse-tile"><b>${escapeHtml(degraded)}</b><span>Cooldown / quota</span></div></div><div class="form-note" style="margin-top:8px">${escapeHtml(fleet.total ?? units.length)} total slots · ${escapeHtml(fleet.paused ?? 0)} paused · ${escapeHtml(fleet.error ?? 0)} error${(snapshot.incidents || []).length ? ` · ${(snapshot.incidents || []).length} incident(s) logged` : ""}</div><div class="todo-actions" style="margin-top:10px">${["Dev", "QA", "Plan"].map((team) => `<button class="button-quiet" type="button" data-action="wake-standby" data-team="${team}">${icon("bolt", 13)}Wake into ${team}</button>`).join("")}</div>`)}
           ${card("Active workspace", `<div class="workspace-pill">${icon("folder", 13)}<span>${escapeHtml(snapshot.project_path || "No workspace selected")}</span></div><div class="todo-actions" style="margin-top:9px"><button class="button-secondary" type="button" data-action="choose-project">${icon("folder", 14)}Change</button><button class="button-quiet" type="button" data-view="brain">Open brain</button></div>`)}
           ${card(`Shared TODO queue (${todos.length})`, sharedTodoRows(todos, 6))}
           ${card("Manager HDD", `<div class="form-note" style="margin-bottom:6px">Persistent memory · SQLite + ${escapeHtml("~/.local/share/com.ascension.dreams/manager_hdd")}</div>${hddRows}<form id="hdd-form" class="form-stack" style="margin-top:10px"><div class="form-grid"><label><span class="field-label">Category</span><select class="field-select" name="category"><option value="user_profile">User profile</option><option value="preferences">Preferences</option><option value="project_notes">Project notes</option><option value="decisions">Decisions</option><option value="incident_log">Incident log</option><option value="standing_orders">Standing orders</option></select></label><label><span class="field-label">Key</span><input class="field-input" name="key" maxlength="160" placeholder="e.g. ui_palette" required></label></div><label><span class="field-label">Content</span><textarea class="field-textarea" name="content" maxlength="20000" placeholder="Durable fact your Manager should always know" required></textarea></label><button class="button-secondary" type="submit">${icon("plus", 13)}Save to HDD</button></form>`)}
+          ${card("Real-Time Operations & Watchdog Feed", `<div class="tool-stack">${opsRows}</div>`)}
+          ${card("Currently Looking At", `<div class="workspace-pill">${icon("folder", 13)}<span>${escapeHtml(snapshot.project_path || "No workspace selected")}</span></div><div class="form-note" style="margin-top:8px">Active files: ${escapeHtml((snapshot.active_files || []).join(", ") || "none")}</div><div class="form-note">Shared TODO in focus: ${escapeHtml((snapshot.focused_todo_id || "none"))}</div><pre class="prompt-block">${escapeHtml(snapshot.active_manifest_summary || "No compiled manifest yet")}</pre>`)}
         </aside>
       </div>
     </div>`;
@@ -826,6 +1083,7 @@
   function renderDrawer() {
     const drawer = $("#ops-drawer");
     drawer.classList.toggle("collapsed", !state.opsDrawerOpen);
+    drawer.classList.toggle("expanded", state.drawerWide);
     if (!state.opsDrawerOpen) {
       drawer.innerHTML = "";
       return;
@@ -835,12 +1093,57 @@
     drawer.innerHTML = `<div class="drawer-header"><div class="drawer-title">${icon("chat", 16)}Ops Manager</div><button class="icon-button" type="button" data-action="close-drawer" aria-label="Close Ops Manager">${icon("close", 15)}</button></div>
       <div class="drawer-tabs"><button type="button" data-drawer-tab="chat" class="button-quiet${tab === "chat" ? " active" : ""}">Chat</button><button type="button" data-drawer-tab="activity" class="button-quiet${tab === "activity" ? " active" : ""}">Activity</button></div>
       ${body}`;
+    const feed = $("#drawer-feed");
+    if (feed) feed.scrollTop = feed.scrollHeight;
+  }
+
+  function sessionBucket(value) {
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return "Previous";
+    const now = new Date();
+    const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+    const stamp = date.getTime();
+    if (stamp >= startOfToday) return "Today";
+    if (stamp >= startOfToday - 24 * 60 * 60 * 1000) return "Yesterday";
+    return "Previous";
+  }
+
+  function renderSessionHistory() {
+    const sessions = managerSessions();
+    if (!state.historyOpen) return "";
+    const groups = { Today: [], Yesterday: [], Previous: [] };
+    sessions.forEach((session) => { groups[sessionBucket(session.updated_at || session.created_at)].push(session); });
+    const body = ["Today", "Yesterday", "Previous"].map((label) => {
+      const rows = groups[label];
+      if (!rows.length) return "";
+      const items = rows.map((session) => `<div class="session-row${session.id === state.managerSession ? " active" : ""}"><button class="session-pick" type="button" data-action="manager-session-select" data-id="${escapeHtml(session.id)}">${escapeHtml(session.title || "New chat")}</button><button class="session-rename" type="button" data-action="manager-session-rename" data-id="${escapeHtml(session.id)}" data-title="${escapeHtml(session.title || "")}" aria-label="Rename chat">${icon("edit", 11)}</button><button class="session-delete" type="button" data-action="manager-session-delete" data-id="${escapeHtml(session.id)}" aria-label="Delete chat">${icon("trash", 11)}</button></div>`).join("");
+      return `<div class="session-group-label">${label}</div>${items}`;
+    }).join("");
+    return `<div class="session-history">${body || '<div class="session-empty">No saved chats yet.</div>'}</div>`;
+  }
+
+  function managerSessionBar(expand = false) {
+    ensureManagerSession();
+    const sessions = managerSessions();
+    const current = sessions.find((session) => session.id === state.managerSession);
+    return `<div class="manager-session-bar">
+        <button class="button-quiet" type="button" data-action="manager-new-session">${icon("plus", 12)}New Chat</button>
+        <button class="button-quiet${state.historyOpen ? " active" : ""}" type="button" data-action="manager-history-toggle">${icon("clock", 12)}History</button>
+        ${expand ? `<button class="button-quiet${state.drawerWide ? " active" : ""}" type="button" data-action="drawer-expand" title="Toggle wide drawer">${icon("grid", 12)}Expand</button>` : ""}
+        <span class="manager-session-current">${escapeHtml(current?.title || "New chat")}</span>
+        ${renderSessionHistory()}
+      </div>`;
   }
 
   function renderChatFeed() {
-    const entries = state.snapshot.chat || [];
-    const feed = entries.length ? entries.map((entry) => `<article class="chat-message ${entry.role === "ceo" ? "ceo" : entry.role === "system" ? "system" : ""}"><div class="chat-role">${escapeHtml(entry.role)}${entry.priority_interrupt ? " · PRIORITY" : ""}</div>${escapeHtml(entry.message)}</article>`).join("") : `<div class="empty-state"><div><strong>Ops chat is ready</strong>Send a brief to the configured Ops Manager.</div></div>`;
-    return `<div class="drawer-feed" id="drawer-feed">${feed}</div><form id="ops-form" class="chat-compose"><textarea name="message" maxlength="8000" placeholder="Message the Ops Manager…" data-preserve="ops-message"></textarea><div class="chat-compose-row"><label class="priority-toggle"><input type="checkbox" name="priority_interrupt"> Priority interrupt</label><button class="button-primary" type="submit">${icon("send", 14)}Send</button></div></form>`;
+    ensureManagerSession();
+    const entries = Array.isArray(state.managerMessages) ? state.managerMessages : [];
+    const feed = entries.length
+      ? entries.map((entry) => renderManagerMessage(entry)).join("")
+      : `<div class="empty-state"><div><strong>Ops chat is ready</strong>Start a new conversation or pick one from your history. Manager HDD stays shared.</div></div>`;
+    return `${managerSessionBar(true)}
+      <div class="drawer-feed" id="drawer-feed">${feed}</div>
+      ${managerComposer("manager-chat-form", "Message the Ops Manager...")}`;
   }
 
   function renderActivityFeed() {
@@ -849,17 +1152,151 @@
     return `<div class="drawer-feed">${feed}</div>`;
   }
 
+  let callActive = false;
+
+  function setSpeakerActive(speaker, active) {
+    $$(".call-seat").forEach((seat) => {
+      if (seat.getAttribute("data-seat") !== speaker) return;
+      seat.classList.toggle("speaking", active);
+      const avatar = seat.querySelector(".call-avatar");
+      if (avatar) avatar.classList.toggle("speaking", active);
+    });
+  }
+
+  async function fireCallTurn(meetingId, text, kind) {
+    if (!invoke) { toast("Open in the native desktop window to use the call room.", true); return; }
+    const transcript = $("#call-transcript");
+    const userBubble = document.createElement("div");
+    userBubble.className = "chat-message ceo call-msg-text";
+    userBubble.textContent = text;
+    if (transcript) { transcript.appendChild(userBubble); transcript.scrollTop = transcript.scrollHeight; }
+    const managerBubble = document.createElement("div");
+    managerBubble.className = "chat-message";
+    managerBubble.style.marginLeft = "auto";
+    managerBubble.style.borderColor = "#5B91A3";
+    managerBubble.style.background = "rgba(47,74,99,0.35)";
+    const managerRole = document.createElement("div");
+    managerRole.className = "chat-role";
+    managerRole.textContent = "Manager";
+    managerBubble.appendChild(managerRole);
+    const managerBody = document.createElement("div");
+    managerBody.className = "chat-body call-msg-text";
+    managerBody.textContent = "Thinking…";
+    managerBubble.appendChild(managerBody);
+    if (transcript) { transcript.appendChild(managerBubble); transcript.scrollTop = transcript.scrollHeight; }
+    try {
+      const spec = $("#call-spec")?.value || "";
+      const reply = await call("manager_call_turn", { args: { meeting_id: meetingId, user_text: text, turn_kind: kind, spec } });
+      const replyText = reply && typeof reply === "object" ? (reply.reply_text || reply.text || reply.reply || "") : (typeof reply === "string" ? reply : "");
+      const speaker = (reply && typeof reply === "object" && reply.speaker) ? reply.speaker : "Manager";
+      managerRole.textContent = speaker;
+      managerBody.textContent = replyText || "(no reply)";
+      if (reply && typeof reply === "object" && typeof reply.updated_spec === "string" && reply.updated_spec.trim()) {
+        const specInput = $("#call-spec");
+        if (specInput) specInput.value = reply.updated_spec;
+      }
+      if (transcript) transcript.scrollTop = transcript.scrollHeight;
+      if (replyText) {
+        try { await call("speak_call_turn", { text: replyText, speaker }); }
+        catch (error) { console.error("call voice playback failed:", error); }
+      }
+    } catch (e) {
+      managerBody.textContent = "(turn failed: " + (e.message || String(e)) + ")";
+      console.error("call turn failed:", e);
+    }
+  }
+
   function openCallRoom(meetingId) {
+    callActive = true;
     const meeting = (state.snapshot.scheduled_meetings || []).find((m) => m.id === meetingId);
-    const leads = ["Manager", "Marketing/Product", "Plan", "Dev", "Red"];
-    const body = `<div class="form-stack">
-      <div class="form-row" style="gap:6px;flex-wrap:wrap">${leads.map((lead) => `<span class="badge standby-badge">${escapeHtml(lead)}</span>`).join("")}</div>
-      <div id="call-transcript" class="manager-chat-scroll" style="max-height:260px"></div>
-      <label><span class="field-label">Agreed spec</span><textarea id="call-spec" class="field-textarea" placeholder="Spec to hand off to Plan -> Dev -> QA/Red/Blue"></textarea></label>
-      <div class="form-row"><button class="button-primary" type="button" data-action="ptt-start">Push to Talk</button><button class="button-secondary" type="button" data-action="ptt-stop">Release</button><button class="button-danger" type="button" data-action="end-call" data-id="${escapeHtml(meetingId)}">End Call &amp; Start Building</button></div>
-      <div class="form-note">PTT captures via PipeWire/arecord; TTS falls back to text if piper missing.</div>
-    </div>`;
-    renderModal(`Live Group Call · ${meeting?.title || "Meeting"}`, body, `<button type="button" class="button-secondary" data-action="close-modal">Close</button>`);
+    const title = meeting?.title || "Strategy sync";
+    const roleMap = { "Manager": "Operations Lead", "You": "CEO", "Plan": "Strategy", "Dev": "Engineering", "Marketing": "Product & Marketing", "QA": "QA", "Red": "Red Team", "Blue": "Blue Team" };
+    const seat = (lead, avatarClass = "") => `<div class="call-seat${avatarClass ? ` ${avatarClass}` : ``}" data-seat="${escapeHtml(lead)}"><span class="call-avatar${avatarClass ? ` ${avatarClass}` : ``}"><span class="emblem-initials">${escapeHtml(lead.charAt(0))}</span></span><span class="call-name">${escapeHtml(lead)}</span><span class="call-role">${escapeHtml(roleMap[lead] || lead)}</span></div>`;
+    const body = `
+      <div class="call-room" id="call-room">
+        <div class="call-head">
+          <span class="call-title">${escapeHtml(title)}</span>
+          <div class="call-manager-seat">${seat("Manager", "manager")}</div>
+        </div>
+        <div class="call-left">${["Plan", "Dev", "Marketing"].map((l) => seat(l)).join("")}</div>
+        <div class="call-table">
+          <details class="call-spec-label" open><summary>Agreed Spec</summary><textarea id="call-spec" placeholder="Spec to hand off to Plan -> Dev -> QA/Red/Blue"></textarea></details>
+          <div id="call-transcript" class="call-transcript"></div>
+        </div>
+        <div class="call-right">${["QA", "Red", "Blue"].map((l) => seat(l)).join("")}</div>
+        <div class="call-bottom">
+          <div class="call-ceo-seat call-seat" data-seat="You"><span class="call-avatar call-avatar-ceo"><span class="emblem-initials">Y</span></span><span class="call-name">You</span><span class="call-role">CEO</span></div>
+          <div class="call-dock">
+            <button class="button-primary" type="button" data-action="ptt-toggle" id="ptt-btn">Push to Talk</button>
+            <input class="field-input" id="call-type" placeholder="Type to room" maxlength="500">
+            <button class="button-secondary" type="button" data-action="call-speak">Send</button>
+            <label class="toggle-pill on"><input type="checkbox" id="auto-build-spec" checked> Auto-build spec on exit</label>
+            <button class="button-danger" type="button" data-action="end-call" data-id="${escapeHtml(meetingId)}">End Call</button>
+          </div>
+        </div>
+      </div>`;
+    $("#modal-root").innerHTML = `<div class="modal-backdrop" style="padding:0;background:#131B2B"><section class="call-modal" role="dialog" aria-modal="true">${body}</section></div>`;
+    setupCallRoom(meetingId);
+  }
+
+  function setupCallRoom(meetingId) {
+    let recording = false;
+    const pttBtn = $("#ptt-btn");
+    const stopRecordingUi = () => {
+      recording = false;
+      if (pttBtn) { pttBtn.classList.remove("is-running"); pttBtn.textContent = "Push to Talk"; pttBtn.classList.remove("pulse"); }
+      setSpeakerActive("You", false);
+    };
+    const toggle = async () => {
+      if (!recording) {
+        try {
+          window.speechSynthesis?.cancel?.();
+          await call("start_ptt_recording");
+          recording = true;
+          if (pttBtn) { pttBtn.classList.add("is-running"); pttBtn.textContent = "Listening..."; pttBtn.classList.add("pulse"); }
+          setSpeakerActive("You", true);
+        } catch (e) { toast(e.message, true); stopRecordingUi(); }
+      } else {
+        try {
+          const text = await call("stop_ptt_and_transcribe");
+          stopRecordingUi();
+          if (text && text.trim()) { await fireCallTurn(meetingId, text.trim(), "voice"); }
+        } catch (e) { toast(e.message, true); stopRecordingUi(); }
+      }
+    };
+    if (pttBtn) pttBtn.addEventListener("click", toggle);
+    const keyHandler = (e) => {
+      const target = e.target;
+      const typing = !!(target && target.matches && target.matches("input, textarea, select, [contenteditable='true']"));
+      if (e.code === "Space" && !typing) {
+        e.preventDefault();
+        if (e.type === "keydown" && !e.repeat && !recording) toggle();
+        if (e.type === "keyup" && recording) toggle();
+      }
+    };
+    window.addEventListener("keydown", keyHandler);
+    window.addEventListener("keyup", keyHandler);
+    const sendBtn = $("[data-action='call-speak']");
+    if (sendBtn) sendBtn.addEventListener("click", async () => {
+      const input = $("#call-type");
+      const text = (input?.value || "").trim();
+      if (!text) return;
+      input.value = "";
+      await fireCallTurn(meetingId, text, "text");
+    });
+    const typeInput = $("#call-type");
+    if (typeInput) {
+      typeInput.addEventListener("keydown", async (e) => {
+        if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); const text = (typeInput.value || "").trim(); if (!text) return; typeInput.value = ""; await fireCallTurn(meetingId, text, "text"); }
+      });
+    }
+    // store cleanup
+    window.__callCleanup = () => {
+      window.removeEventListener("keydown", keyHandler);
+      window.removeEventListener("keyup", keyHandler);
+      setSpeakerActive("You", false);
+      if (recording) { call("stop_ptt_recording").catch(() => {}); recording = false; }
+    };
   }
 
   function renderModal(title, body, footer = "", id = "modal-form") {
@@ -907,6 +1344,8 @@
     const body = `<form id="ai-unit-form" class="form-stack">
       <input type="hidden" name="id" value="${escapeHtml(unit.id)}">
       <label><span class="field-label">AI name</span><input class="field-input" name="name" maxlength="80" value="${escapeHtml(unit.name)}" required></label>
+      <label><span class="field-label">Custom name (overrides slot label)</span><input class="field-input" name="display_name" maxlength="120" value="${escapeHtml(unit.display_name || "")}" placeholder="Leave blank to use slot label"></label>
+      <label><span class="field-label">Custom avatar (PFP)</span><div class="form-row"><input type="file" id="ai-avatar-upload" accept="image/*"><button type="button" class="button-quiet" data-action="clear-ai-avatar">Clear</button></div><input type="hidden" name="avatar_data" value="${escapeHtml(unit.avatar_data || "")}"><div class="form-note">${unit.avatar_data ? "Custom avatar set." : "No custom avatar."}</div></label>
       <div class="form-grid">
         <label><span class="field-label">Team</span><select class="field-select" name="team">${teamOptions}</select></label>
         <label><span class="field-label">Provider</span><input class="field-input" value="${escapeHtml(unit.provider)}" disabled></label>
@@ -922,6 +1361,27 @@
     </form>`;
     const footer = `<button type="button" class="button-secondary" data-action="close-modal">Cancel</button><button class="button-primary" type="submit" form="ai-unit-form">Save AI</button>`;
     renderModal(`Edit AI · ${unit.name}`, body, footer);
+    const upload = $("#ai-avatar-upload");
+    if (upload) {
+      upload.addEventListener("change", async () => {
+        const file = upload.files && upload.files[0];
+        if (!file) return;
+        try {
+          const dataUrl = await fileToAvatar(file);
+          const hidden = $("#modal-root input[name='avatar_data']");
+          if (hidden) hidden.value = dataUrl;
+          toast("Avatar selected.");
+        } catch (error) { toast(error.message, true); }
+      });
+    }
+    const clearBtn = $("#modal-root [data-action='clear-ai-avatar']");
+    if (clearBtn) {
+      clearBtn.addEventListener("click", () => {
+        const hidden = $("#modal-root input[name='avatar_data']");
+        if (hidden) hidden.value = "";
+        toast("Avatar cleared.");
+      });
+    }
   }
 
   function openUnitLogs(id) {
@@ -1176,6 +1636,7 @@
           fallback_model: String(data.get("fallback_model") || ""),
           enabled: data.get("enabled") === "on",
         } });
+        await call("update_ai_identity", { id: String(data.get("id") || ""), display_name: String(data.get("display_name") || "").trim() || null, avatar_data: String(data.get("avatar_data") || "") });
         await call("set_ai_tier", { id: String(data.get("id") || ""), tier: String(data.get("capability_tier") || "balanced") });
         closeModal();
         await refreshSnapshot();
@@ -1209,24 +1670,9 @@
         await refreshSnapshot();
         toast("Workspace saved.");
       } catch (error) { toast(error.message, true); }
-    } else if (form.id === "manager-form") {
+    } else if (form.id === "manager-chat-form" || form.id === "manager-page-form") {
       event.preventDefault();
-      const data = new FormData(form);
-      const message = String(data.get("message") || "").trim();
-      if (!message || state.managerSending) return;
-      state.managerSending = true;
-      const textarea = form.querySelector("textarea");
-      if (textarea) textarea.value = "";
-      try {
-        await call("send_manager_message", { message });
-        await refreshSnapshot();
-      } catch (error) {
-        toast(error.message, true);
-        await refreshSnapshot().catch(() => {});
-      } finally {
-        state.managerSending = false;
-        renderView();
-      }
+      await submitManagerMessage(form);
     } else if (form.id === "hdd-form") {
       event.preventDefault();
       const data = new FormData(form);
@@ -1455,8 +1901,87 @@
       } else if (action === "manager-clear") {
         if (!window.confirm("Clear the Manager conversation? Long-term HDD memory is kept.")) return;
         await call("clear_manager_chat");
+        state.managerMessages = [];
         await refreshSnapshot();
         toast("Manager conversation cleared. HDD memory retained.");
+      } else if (action === "manager-new-session") {
+        const id = await call("create_manager_chat_session", { title: "New chat" });
+        state.managerSession = id;
+        state.managerMessages = [];
+        state.historyOpen = false;
+        await refreshSnapshot();
+        renderManagerSurfaces();
+        focusManagerComposer();
+      } else if (action === "manager-session-select") {
+        state.managerSession = button.dataset.id || state.managerSession;
+        state.historyOpen = false;
+        await loadManagerMessages(state.managerSession);
+        renderManagerSurfaces();
+        focusManagerComposer();
+      } else if (action === "manager-session-rename") {
+        const id = button.dataset.id;
+        const current = button.dataset.title || "New chat";
+        const title = window.prompt("Rename this chat", current);
+        if (!title || !title.trim()) return;
+        await call("rename_manager_chat_session", { id, title: title.trim() });
+        await refreshSnapshot();
+        renderManagerSurfaces();
+      } else if (action === "manager-session-delete") {
+        if (!window.confirm("Delete this chat session and its messages?")) return;
+        const id = button.dataset.id;
+        await call("delete_manager_chat_session", { id });
+        if (state.managerSession === id) {
+          state.managerSession = null;
+          state.managerMessages = [];
+        }
+        await refreshSnapshot();
+        ensureManagerSession();
+        await loadManagerMessages(state.managerSession);
+        renderManagerSurfaces();
+        toast("Chat deleted.");
+      } else if (action === "manager-history-toggle") {
+        state.historyOpen = !state.historyOpen;
+        renderManagerSurfaces();
+      } else if (action === "drawer-expand") {
+        state.drawerWide = !state.drawerWide;
+        if (!state.opsDrawerOpen) state.opsDrawerOpen = true;
+        renderDrawer();
+      } else if (action === "manager-copy") {
+        const entry = (state.managerMessages || []).find((item) => item.id === button.dataset.id);
+        if (entry) copyText(entry.content || "");
+      } else if (action === "copy-code") {
+        const code = button.closest(".md-code")?.querySelector("pre")?.innerText || "";
+        copyText(code);
+      } else if (action === "manager-regenerate") {
+        await regenerateManagerReply();
+      } else if (action === "manager-message-delete") {
+        const id = button.dataset.id;
+        if (!id) return;
+        await call("delete_manager_chat_message", { id });
+        state.managerMessages = (state.managerMessages || []).filter((item) => item.id !== id);
+        await refreshSnapshot();
+        renderManagerSurfaces();
+      } else if (action === "manager-stop") {
+        try { await call("stop_manager_turn"); } catch (error) { /* turn already finished */ }
+        toast("Stopping the Manager turn.");
+      } else if (action === "slash-command") {
+        const command = button.dataset.command || "";
+        const form = button.closest("[data-manager-composer]");
+        const textarea = form?.querySelector("textarea[name='message']");
+        $$(".slash-menu", form || document).forEach((menu) => menu.classList.add("hidden"));
+        if (command === "/clear") {
+          const sessionId = state.managerSession;
+          if (sessionId) {
+            await call("clear_manager_chat_session", { id: sessionId });
+            await loadManagerMessages(sessionId);
+            await refreshSnapshot().catch(() => {});
+            renderManagerSurfaces();
+            toast("This chat was cleared. HDD memory is retained.");
+          }
+          return;
+        }
+        const preset = slashCommands.find(([name]) => name === command)?.[2] || "";
+        if (textarea) { textarea.value = preset; autoGrowComposer(textarea); textarea.focus(); }
       } else if (action === "todo-delete") {
         if (!window.confirm("Remove this TODO from the shared board?")) return;
         await call("delete_shared_todo", { id: button.dataset.id });
@@ -1491,6 +2016,9 @@
         toast("Meeting scheduled via Manager.");
       } else if (action === "join-call") {
         openCallRoom(button.dataset.id);
+        const overlay = $("#modal-root").querySelector(".call-modal");
+        if (overlay) { overlay.style.setProperty("display", "grid", "important"); overlay.classList.remove("hidden"); }
+        window.setTimeout(() => { const m = (state.snapshot.scheduled_meetings || []).find((x) => x.id === button.dataset.id); if (m) { fireCallTurn(button.dataset.id, "Joined the call.", "join"); } }, 300);
       } else if (action === "ptt-start") {
         try { await call("start_ptt_recording"); button.classList.add("is-running"); button.textContent = "Recording…"; } catch (e) { toast(e.message, true); }
       } else if (action === "ptt-stop") {
@@ -1502,7 +2030,32 @@
         } catch (e) { toast(e.message, true); }
       } else if (action === "end-call") {
         const meetingId = button.dataset.id;
-        try { await call("complete_meeting", { id: meetingId, transcript: [], agreedSpec: $("#call-spec")?.value || "" }); await refreshSnapshot(); closeModal(); toast("Call ended. Handoff saved."); } catch (e) { toast(e.message, true); }
+        const autoBuild = $("#auto-build-spec")?.checked === true;
+        const spec = $("#call-spec")?.value || "";
+        // Synchronously tear down the UI first so the room closes in < 10ms.
+        callActive = false;
+        window.speechSynthesis?.cancel?.();
+        $$(".call-seat.speaking").forEach((seat) => seat.classList.remove("speaking"));
+        $$(".call-avatar.speaking").forEach((avatar) => avatar.classList.remove("speaking"));
+        const room = $("#call-room") || $("#modal-root").querySelector(".call-room");
+        if (room) { room.style.setProperty("display", "none", "important"); room.classList.add("hidden"); }
+        const overlay = $("#modal-root").querySelector(".call-modal");
+        if (overlay) { overlay.style.setProperty("display", "none", "important"); overlay.classList.add("hidden"); }
+        if (window.__callCleanup) { try { window.__callCleanup(); } catch (_) {} }
+        $("#modal-root").innerHTML = "";
+        try { await call("stop_tts_playback"); } catch (_) {}
+        try { await call("stop_ptt_recording"); } catch (_) {}
+        try {
+          if (autoBuild) {
+            if (spec.trim()) { try { await call("save_hdd_entry", { input: { category: "decisions", key: "call_spec", content: spec, importance: 4 } }); } catch (_) {} }
+            await call("complete_meeting", { args: { id: meetingId } });
+            toast("Call ended and the spec was handed off.");
+          } else {
+            await call("leave_meeting", { id: meetingId });
+            toast("You left the call.");
+          }
+          await refreshSnapshot();
+        } catch (e) { console.error(e); toast(e.message || "Call end failed.", true); }
       } else if (action === "reset-profile") {
         openResetConfirmation();
       } else if (action === "confirm-reset") {
@@ -1567,6 +2120,51 @@
 
   function handleInput(event) {
     if (event.target.id === "solo-search") applySoloFilters();
+    const textarea = event.target;
+    if (textarea.matches?.("[data-manager-composer] textarea")) {
+      autoGrowComposer(textarea);
+      const menu = textarea.closest("[data-manager-composer]")?.querySelector(".slash-menu");
+      if (!menu) return;
+      const value = textarea.value || "";
+      if (value.startsWith("/") && !value.includes("\n")) {
+        menu.innerHTML = renderSlashMenu(value.trim());
+        menu.classList.toggle("hidden", !menu.innerHTML);
+      } else {
+        menu.classList.add("hidden");
+      }
+    }
+  }
+
+  function handleManagerKeydown(event) {
+    const textarea = event.target;
+    if (!textarea.matches?.("[data-manager-composer] textarea")) return;
+    const form = textarea.closest("[data-manager-composer]");
+    if (event.key === "Enter" && !event.shiftKey) {
+      event.preventDefault();
+      if (state.managerSending) return;
+      form?.requestSubmit();
+      return;
+    }
+    if (event.key === "Escape") {
+      const menu = form?.querySelector(".slash-menu");
+      if (menu && !menu.classList.contains("hidden")) {
+        event.preventDefault();
+        menu.classList.add("hidden");
+        return;
+      }
+      if (state.managerSending) {
+        event.preventDefault();
+        call("stop_manager_turn").catch(() => {});
+        toast("Stopping the Manager turn.");
+      }
+      return;
+    }
+    if (event.key === "ArrowUp" && !textarea.value.trim() && state.lastManagerPrompt) {
+      event.preventDefault();
+      textarea.value = state.lastManagerPrompt;
+      autoGrowComposer(textarea);
+      textarea.setSelectionRange(textarea.value.length, textarea.value.length);
+    }
   }
 
   async function boot() {
@@ -1578,16 +2176,19 @@
     if (listen) {
       try {
         await listen("workspace_updated", (event) => {
-          const next = JSON.stringify(event.payload);
-          if (next === state.lastSnapshotString) return;
-          state.lastSnapshotString = next;
-          state.snapshot = event.payload;
-          scheduleRender();
+          adoptSnapshot(event.payload);
+        });
+        await listen("call_speaker_changed", (event) => {
+          const payload = event.payload || {};
+          if (payload.speaker) setSpeakerActive(payload.speaker, payload.speaking === true);
         });
       } catch (error) { toast(`Workspace event listener: ${error.message || error}`, true); }
     }
     try {
       await refreshSnapshot();
+      ensureManagerSession();
+      await loadManagerMessages(state.managerSession);
+      scheduleRender();
     } catch (error) {
       $("#gate").classList.remove("hidden");
       $("#gate").innerHTML = `<div class="gate-card"><div class="gate-brand"><span class="brand-mark">${icon("brand", 19)}</span><span>Ascension Dreams</span></div><h1 class="gate-title">Workspace unavailable</h1><div class="form-note">${escapeHtml(error.message)}</div></div>`;
@@ -1599,6 +2200,13 @@
   document.addEventListener("change", handleChange);
   document.addEventListener("input", handleInput);
   document.addEventListener("keydown", (event) => {
+    handleManagerKeydown(event);
+    if (event.defaultPrevented) return;
+    if (event.key === "Escape" && state.managerSending) {
+      call("stop_manager_turn").catch(() => {});
+      toast("Stopping the Manager turn.");
+      return;
+    }
     if (event.key === "Escape" && $("#modal-root .modal")) closeModal();
   });
   boot();

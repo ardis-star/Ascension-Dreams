@@ -54,7 +54,12 @@ fn main() {
                 tracing::warn!(error = %error, "could not mirror the Manager HDD");
             }
             let provider_router = router::ProviderRouter::new(database.clone())?;
-            app.manage(commands::AppState { db: database.clone(), router: provider_router.clone() });
+            app.manage(commands::AppState {
+                db: database.clone(),
+                router: provider_router.clone(),
+                tts: std::sync::Arc::new(std::sync::Mutex::new(None)),
+                manager_cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            });
 
             let app_handle = app.handle().clone();
             let worker_db = database.clone();
@@ -95,6 +100,7 @@ fn main() {
             commands::save_agent_prompt,
             commands::test_agent,
             commands::update_ai_unit,
+            commands::update_ai_identity,
             commands::test_ai_unit,
             commands::create_team,
             commands::rename_team,
@@ -121,12 +127,25 @@ fn main() {
             commands::fleet_action,
             commands::set_manager_slot,
             commands::send_manager_message,
+            commands::get_manager_chat_messages,
+            commands::create_manager_chat_session,
+            commands::rename_manager_chat_session,
+            commands::delete_manager_chat_session,
+            commands::delete_manager_chat_message,
+            commands::clear_manager_chat_session,
+            commands::stop_manager_turn,
             commands::save_hdd_entry,
             commands::delete_hdd_entry,
             commands::clear_manager_chat,
             commands::start_ptt_recording,
+            commands::stop_ptt_recording,
             commands::stop_ptt_and_transcribe,
-            commands::speak_text
+            commands::speak_text,
+            commands::speak_call_turn,
+            commands::stop_tts_playback,
+            commands::manager_call_turn,
+            commands::complete_meeting,
+            commands::leave_meeting
         ])
         .run(tauri::generate_context!())
         .expect("error while running Ascension Dreams");

@@ -304,11 +304,19 @@ CREATE TABLE IF NOT EXISTS manager_hdd_entries (
 
 CREATE TABLE IF NOT EXISTS manager_chat_messages (
     id                TEXT PRIMARY KEY,
+    session_id        TEXT NOT NULL DEFAULT 'default',
     role              TEXT NOT NULL DEFAULT 'manager',
     content           TEXT NOT NULL DEFAULT '',
     tool_calls_json   TEXT NOT NULL DEFAULT '[]',
     tool_results_json TEXT NOT NULL DEFAULT '[]',
     created_at        TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);
+
+CREATE TABLE IF NOT EXISTS manager_chat_sessions (
+    id         TEXT PRIMARY KEY,
+    title      TEXT NOT NULL DEFAULT 'New chat',
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+    updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
 );
 
 CREATE TABLE IF NOT EXISTS manager_settings (
@@ -585,6 +593,8 @@ pub struct AiUnit {
     pub fleet_state: String,
     pub consecutive_failures: i64,
     pub sub_role: String,
+    pub display_name: String,
+    pub avatar_data: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -648,6 +658,7 @@ pub struct WorkspaceSnapshot {
     pub skills: Vec<crate::injector::SkillEntry>,
     pub manager_hdd: Vec<crate::manager::HddEntry>,
     pub manager_chat: Vec<crate::manager::ManagerChatMessage>,
+    pub manager_chat_sessions: Vec<crate::manager::ManagerChatSession>,
     pub manager_settings: crate::manager::ManagerSettings,
     pub fleet: crate::watchdog::FleetStatus,
     pub incidents: Vec<crate::watchdog::FleetIncident>,
@@ -858,6 +869,7 @@ impl Database {
         let skills = crate::injector::discover_skills(&project_path, &pinned);
         let manager_hdd = crate::manager::query_hdd_entries(&connection)?;
         let manager_chat = crate::manager::query_manager_chat(&connection, 120)?;
+        let manager_chat_sessions = crate::manager::query_manager_chat_sessions(&connection)?;
         let manager_settings = crate::manager::query_manager_settings(&connection)?;
         let fleet = crate::watchdog::summarize_fleet(&crate::watchdog::query_fleet_slots(&connection)?);
         let incidents = crate::watchdog::query_fleet_incidents(&connection, 25)?;
@@ -866,7 +878,7 @@ impl Database {
             project_path, target_url, is_running: is_running != 0, user,
             agents, tasks, chat, logs, threats, runs, memories, keys, ai_units, teams, provider_states, telemetry,
             workspace_memory, shared_todos, handoff, team_profiles, injections, manifests, skills,
-            manager_hdd, manager_chat, manager_settings, fleet, incidents, scheduled_meetings,
+            manager_hdd, manager_chat, manager_chat_sessions, manager_settings, fleet, incidents, scheduled_meetings,
         })
     }
 
@@ -1042,6 +1054,26 @@ impl Database {
         }
         if let Some(enabled) = enabled {
             transaction.execute("UPDATE api_keys SET enabled = ?2 WHERE id = ?1", params![id, bool_int(enabled)])?;
+        }
+        transaction.commit()?;
+        drop(connection);
+        self.assign_waiting_tasks()?;
+        Ok(())
+    }
+
+    pub fn update_ai_identity(&self, id: &str, display_name: Option<&str>, avatar_data: Option<&str>) -> Result<()> {
+        let mut connection = self.lock()?;
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let exists: bool = transaction.query_row("SELECT EXISTS(SELECT 1 FROM api_keys WHERE id = ?1)", [id], |row| row.get(0))?;
+        if !exists { return Err(anyhow!("AI unit no longer exists")); }
+        if let Some(name) = display_name {
+            let name = name.trim();
+            if name.chars().count() > 120 { return Err(anyhow!("Display name is too long")); }
+            transaction.execute("UPDATE api_keys SET display_name = ?2 WHERE id = ?1", params![id, name])?;
+        }
+        if let Some(data) = avatar_data {
+            if data.chars().count() > 2_000_000 { return Err(anyhow!("Avatar data is too large")); }
+            transaction.execute("UPDATE api_keys SET avatar_data = ?2 WHERE id = ?1", params![id, data])?;
         }
         transaction.commit()?;
         drop(connection);
@@ -1891,6 +1923,9 @@ fn migrate(connection: &mut Connection) -> Result<()> {
         ("user_account", "passcode_salt TEXT NOT NULL DEFAULT ''"),
         ("user_account", "updated_at TEXT NOT NULL DEFAULT ''"),
         ("ai_slot_state", "sub_role TEXT NOT NULL DEFAULT ''"),
+        ("api_keys", "display_name TEXT NOT NULL DEFAULT ''"),
+        ("api_keys", "avatar_data TEXT NOT NULL DEFAULT ''"),
+        ("manager_chat_messages", "session_id TEXT NOT NULL DEFAULT 'default'"),
     ] {
         ensure_column(connection, table, column)?;
     }
@@ -1919,6 +1954,7 @@ fn migrate(connection: &mut Connection) -> Result<()> {
     remove_legacy_demo_rows(connection)?;
     copy_legacy_tables(connection)?;
     migrate_agent_ids(connection)?;
+    connection.execute("INSERT OR IGNORE INTO manager_chat_sessions (id, title) VALUES ('default', 'New chat')", [])?;
     Ok(())
 }
 
@@ -2402,7 +2438,7 @@ fn query_ai_units(connection: &Connection) -> Result<Vec<AiUnit>> {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|duration| duration.as_secs() as i64).unwrap_or(0);
     let rows = {
         let mut statement = connection.prepare(
-            "SELECT k.id, k.label, k.provider, k.team, k.model_name, k.fallback_model, k.masked_key, k.enabled, k.routing_alias, a.id, COALESCE(a.role,''), COALESCE(a.team,'')
+            "SELECT k.id, k.label, k.provider, k.team, k.model_name, k.fallback_model, k.masked_key, k.enabled, k.routing_alias, a.id, COALESCE(a.role,''), COALESCE(a.team,''), COALESCE(k.display_name,''), COALESCE(k.avatar_data,'')
              FROM api_keys k LEFT JOIN agent_configs a ON a.api_key_id = k.id
              ORDER BY k.provider, k.pool_order, k.created_at, k.id",
         )?;
@@ -2410,6 +2446,7 @@ fn query_ai_units(connection: &Connection) -> Result<Vec<AiUnit>> {
             row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?, row.get::<_, String>(3)?,
             row.get::<_, String>(4)?, row.get::<_, String>(5)?, row.get::<_, String>(6)?, row.get::<_, i64>(7)? != 0,
             row.get::<_, String>(8)?, row.get::<_, Option<String>>(9)?, row.get::<_, String>(10)?, row.get::<_, String>(11)?,
+            row.get::<_, String>(12)?, row.get::<_, String>(13)?,
         )))?;
         rows.collect::<rusqlite::Result<Vec<_>>>()?
     };
@@ -2453,7 +2490,7 @@ fn query_ai_units(connection: &Connection) -> Result<Vec<AiUnit>> {
     }
 
     let mut units = Vec::with_capacity(rows.len());
-    for (id, label, provider, team, model, fallback_model, masked, enabled, routing_alias, agent_id, agent_role, agent_team) in rows {
+    for (id, label, provider, team, model, fallback_model, masked, enabled, routing_alias, agent_id, agent_role, agent_team, display_name, avatar_data) in rows {
         let primary_model = if model.trim().is_empty() { crate::router::default_model(&provider).to_owned() } else { model.clone() };
         let resolved_team = if !team.trim().is_empty() {
             team.clone()
@@ -2493,6 +2530,7 @@ fn query_ai_units(connection: &Connection) -> Result<Vec<AiUnit>> {
             status: status.to_owned(), last_status, latency_ms: latencies.get(&key).copied(),
             requests_remaining, requests_limit, tokens_remaining, tokens_limit, cooldown_until,
             capability_tier, fleet_state: status.to_owned(), consecutive_failures, sub_role,
+            display_name, avatar_data,
         });
     }
     Ok(units)

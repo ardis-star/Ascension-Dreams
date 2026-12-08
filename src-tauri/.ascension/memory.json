@@ -1,0 +1,134 @@
+{
+  "handoff_feed": [
+    {
+      "action_type": "plan_created",
+      "actor_ai_id": "",
+      "actor_team": "Plan",
+      "created_at": "2026-12-08T15:49:45.161Z",
+      "files_touched": [],
+      "id": "a960e5ef-3717-4e31-b3e4-03bf73a63f42",
+      "summary": "New TODO queued: Manager directive: Build from meeting 'Introduction Meeting': Introduction and Team Collaboration",
+      "workspace_path": "/home/ardis/Desktop/ASCENSION/Ascension Dreams/src-tauri"
+    },
+    {
+      "action_type": "manager_directive",
+      "actor_ai_id": "",
+      "actor_team": "Plan",
+      "created_at": "2026-12-08T15:49:45.162Z",
+      "files_touched": [
+        "build.rs"
+      ],
+      "id": "f5307605-10bd-45bb-8df9-74332b0203ce",
+      "summary": "Directive dispatched: Build from meeting 'Introduction Meeting': Introduction and Team Collaboration",
+      "workspace_path": "/home/ardis/Desktop/ASCENSION/Ascension Dreams/src-tauri"
+    },
+    {
+      "action_type": "plan_created",
+      "actor_ai_id": "",
+      "actor_team": "Plan",
+      "created_at": "2026-12-08T15:49:54.585Z",
+      "files_touched": [],
+      "id": "b8ad544a-0283-40ba-910b-a864362ba016",
+      "summary": "New TODO queued: Manager directive: Build from meeting 'Ad Hoc Meeting': Introduction and Discussion",
+      "workspace_path": "/home/ardis/Desktop/ASCENSION/Ascension Dreams/src-tauri"
+    },
+    {
+      "action_type": "plan_created",
+      "actor_ai_id": "",
+      "actor_team": "Plan",
+      "created_at": "2026-12-08T15:49:54.589Z",
+      "files_touched": [],
+      "id": "b5628554-4619-4bf4-82c5-1edcaf7ea5a3",
+      "summary": "New TODO queued: Manager directive: Build from meeting 'Ad Hoc Meeting': Introduction and Discussion",
+      "workspace_path": "/home/ardis/Desktop/ASCENSION/Ascension Dreams/src-tauri"
+    },
+    {
+      "action_type": "manager_directive",
+      "actor_ai_id": "",
+      "actor_team": "Plan",
+      "created_at": "2026-12-08T15:49:54.591Z",
+      "files_touched": [
+        "build.rs"
+      ],
+      "id": "92973f9d-1187-4d27-9369-dc88f8df74a5",
+      "summary": "Directive dispatched: Build from meeting 'Ad Hoc Meeting': Introduction and Discussion",
+      "workspace_path": "/home/ardis/Desktop/ASCENSION/Ascension Dreams/src-tauri"
+    },
+    {
+      "action_type": "plan_created",
+      "actor_ai_id": "",
+      "actor_team": "Plan",
+      "created_at": "2026-12-08T16:21:45.915Z",
+      "files_touched": [],
+      "id": "f345262d-4b2b-40fa-a1d6-e7f5ef2e2985",
+      "summary": "New TODO queued: Manager directive: Build from meeting 'Strategy sync': Strategy sync",
+      "workspace_path": "/home/ardis/Desktop/ASCENSION/Ascension Dreams/src-tauri"
+    },
+    {
+      "action_type": "plan_created",
+      "actor_ai_id": "",
+      "actor_team": "Plan",
+      "created_at": "2026-12-08T16:21:45.916Z",
+      "files_touched": [],
+      "id": "be10d0e3-cc2b-4b5c-89aa-f918d491f482",
+      "summary": "New TODO queued: Manager directive: Build from meeting 'Strategy sync': Strategy sync",
+      "workspace_path": "/home/ardis/Desktop/ASCENSION/Ascension Dreams/src-tauri"
+    },
+    {
+      "action_type": "manager_directive",
+      "actor_ai_id": "",
+      "actor_team": "Plan",
+      "created_at": "2026-12-08T16:21:45.916Z",
+      "files_touched": [
+        "build.rs"
+      ],
+      "id": "1d1f32e4-42c9-4b21-871c-53393f59edb5",
+      "summary": "Directive dispatched: Build from meeting 'Strategy sync': Strategy sync",
+      "workspace_path": "/home/ardis/Desktop/ASCENSION/Ascension Dreams/src-tauri"
+    },
+    {
+      "action_type": "plan_created",
+      "actor_ai_id": "",
+      "actor_team": "Plan",
+      "created_at": "2026-12-08T16:54:55.839Z",
+      "files_touched": [],
+      "id": "9c195055-b621-427c-8e3e-d17fb236e751",
+      "summary": "New TODO queued: Manager directive: Build from meeting 'Meeting': Discussion",
+      "workspace_path": "/home/ardis/Desktop/ASCENSION/Ascension Dreams/src-tauri"
+    },
+    {
+      "action_type": "plan_created",
+      "actor_ai_id": "",
+      "actor_team": "Plan",
+      "created_at": "2026-12-08T16:54:55.840Z",
+      "files_touched": [],
+      "id": "52a05abe-369f-4412-90f3-510f84679262",
+      "summary": "New TODO queued: Manager directive: Build from meeting 'Meeting': Discussion",
+      "workspace_path": "/home/ardis/Desktop/ASCENSION/Ascension Dreams/src-tauri"
+    }
+  ],
+  "hard_guardrails": "",
+  "project_name": "",
+  "project_summary": "",
+  "shared_todos": [
+    {
+      "assigned_ai_id": null,
+      "assigned_team": "Plan",
+      "attempt_count": 0,
+      "complexity": "medium",
+      "created_by": "manager",
+      "description": "Build from meeting 'Meeting': Discussion",
+      "id": "2f291e47-813d-4fff-8fbb-9bdd65b65040",
+      "last_error": "",
+      "priority": 2,
+      "status": "pending",
+      "target_files": [],
+      "title": "Manager directive: Build from meeting 'Meeting': Discussion",
+      "updated_at": "2026-12-08T16:54:55.840Z",
+      "verification_cmd": "",
+      "workspace_path": "/home/ardis/Desktop/ASCENSION/Ascension Dreams/src-tauri"
+    }
+  ],
+  "updated_at": "2026-12-08T16:54:55.841130262+00:00",
+  "workspace_path": "/home/ardis/Desktop/ASCENSION/Ascension Dreams/src-tauri"
+}

@@ -9,8 +9,8 @@ use crate::{
 };
 use anyhow::{Context, Result};
 use serde::Deserialize;
-use uuid::Uuid;
-use std::{collections::HashSet, fs, path::Path, process::{Child, Command, Stdio}, sync::Mutex};
+use serde_json::{json, Value};
+use std::{collections::HashSet, fs, path::Path, process::{Child, Command, Stdio}, sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex}};
 use tauri::{AppHandle, Emitter, State};
 
 static PTT: Mutex<Option<PttRecording>> = Mutex::new(None);
@@ -23,7 +23,7 @@ struct PttRecording {
 
 fn recorder_program() -> Option<(&'static str, Vec<&'static str>)> {
     if Command::new("pw-record").arg("--version").output().is_ok() {
-        return Some(("pw-record", vec![]));
+        return Some(("pw-record", vec!["--format=s16", "--rate=16000", "--channels=1"]));
     }
     if Command::new("arecord").arg("--version").output().is_ok() {
         return Some(("arecord", vec!["-f", "S16_LE", "-r", "16000", "-c", "1"]));
@@ -34,6 +34,8 @@ fn recorder_program() -> Option<(&'static str, Vec<&'static str>)> {
 pub struct AppState {
     pub db: Database,
     pub router: ProviderRouter,
+    pub tts: Arc<Mutex<Option<Child>>>,
+    pub manager_cancel: Arc<AtomicBool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -246,6 +248,18 @@ pub async fn test_agent(app: AppHandle, state: State<'_, AppState>, id: String) 
         Ok(completion) => Ok(format!("{} / {} ms", completion.provider, completion.response_ms.round())),
         Err(error) => Err(format!("Agent test: {error:#}")),
     }
+}
+
+#[tauri::command]
+pub fn update_ai_identity(app: AppHandle, state: State<'_, AppState>, id: String, display_name: Option<String>, avatar_data: Option<String>) -> Result<(), String> {
+    let before = mutation_marker(&state.db)?;
+    state.db.update_ai_identity(
+        &id,
+        display_name.as_deref(),
+        avatar_data.as_deref(),
+    ).map_err(|error| format!("Update AI identity: {error:#}"))?;
+    emit_snapshot_if_mutated(&app, &state.db, before);
+    Ok(())
 }
 
 #[tauri::command]
@@ -692,14 +706,150 @@ pub fn set_manager_slot(app: AppHandle, state: State<'_, AppState>, ai_id: Strin
 }
 
 #[tauri::command]
-pub async fn send_manager_message(app: AppHandle, state: State<'_, AppState>, message: String) -> Result<String, String> {
+pub async fn send_manager_message(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    message: String,
+    session_id: Option<String>,
+) -> Result<String, String> {
     let before = mutation_marker(&state.db)?;
-    let result = manager::send_manager_message(state.db.clone(), state.router.clone(), &message).await;
+    let session = session_id.filter(|value| !value.trim().is_empty()).unwrap_or_else(|| "default".to_owned());
+    state.manager_cancel.store(false, Ordering::SeqCst);
+    let cancel = state.manager_cancel.clone();
+    let result = manager::send_manager_message(state.db.clone(), state.router.clone(), &message, &session, cancel).await;
+    state.manager_cancel.store(false, Ordering::SeqCst);
     emit_snapshot_if_mutated(&app, &state.db, before);
     match result {
         Ok(turn) => Ok(turn.reply),
         Err(error) => Err(format!("Manager: {error:#}")),
     }
+}
+
+#[tauri::command]
+pub fn stop_manager_turn(state: State<'_, AppState>) -> Result<(), String> {
+    state.manager_cancel.store(true, Ordering::SeqCst);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn get_manager_chat_messages(
+    state: State<'_, AppState>,
+    session_id: String,
+) -> Result<Vec<manager::ManagerChatMessage>, String> {
+    state.db
+        .manager_chat_messages(&session_id, 300)
+        .map_err(|error| format!("Manager chat: {error:#}"))
+}
+
+#[tauri::command]
+pub fn create_manager_chat_session(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    title: Option<String>,
+) -> Result<String, String> {
+    let before = mutation_marker(&state.db)?;
+    let id = state
+        .db
+        .manager_chat_session_create(title.as_deref().unwrap_or("New chat"))
+        .map_err(|error| format!("Create chat session: {error:#}"))?;
+    emit_snapshot_if_mutated(&app, &state.db, before);
+    Ok(id)
+}
+
+#[tauri::command]
+pub fn rename_manager_chat_session(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+    title: String,
+) -> Result<(), String> {
+    let before = mutation_marker(&state.db)?;
+    state
+        .db
+        .manager_chat_session_rename(&id, &title)
+        .map_err(|error| format!("Rename chat session: {error:#}"))?;
+    emit_snapshot_if_mutated(&app, &state.db, before);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn delete_manager_chat_message(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<(), String> {
+    let before = mutation_marker(&state.db)?;
+    state
+        .db
+        .manager_chat_message_delete(&id)
+        .map_err(|error| format!("Delete chat message: {error:#}"))?;
+    emit_snapshot_if_mutated(&app, &state.db, before);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn delete_manager_chat_session(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<(), String> {
+    let before = mutation_marker(&state.db)?;
+    state
+        .db
+        .manager_chat_session_delete(&id)
+        .map_err(|error| format!("Delete chat session: {error:#}"))?;
+    emit_snapshot_if_mutated(&app, &state.db, before);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn clear_manager_chat_session(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<(), String> {
+    let before = mutation_marker(&state.db)?;
+    state
+        .db
+        .manager_chat_session_clear(&id)
+        .map_err(|error| format!("Clear chat session: {error:#}"))?;
+    emit_snapshot_if_mutated(&app, &state.db, before);
+    Ok(())
+}
+
+#[derive(Debug, Deserialize)]
+pub struct MeetingIdArgs {
+    pub id: String,
+}
+
+#[tauri::command]
+pub fn complete_meeting(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    args: MeetingIdArgs,
+) -> Result<(), String> {
+    let before = mutation_marker(&state.db)?;
+    state
+        .db
+        .complete_meeting(&args.id)
+        .map_err(|error| format!("Complete meeting: {error:#}"))?;
+    emit_snapshot_if_mutated(&app, &state.db, before);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn leave_meeting(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<(), String> {
+    let before = mutation_marker(&state.db)?;
+    state
+        .db
+        .leave_meeting(&id)
+        .map_err(|error| format!("Leave meeting: {error:#}"))?;
+    emit_snapshot_if_mutated(&app, &state.db, before);
+    Ok(())
 }
 
 #[tauri::command]
@@ -827,7 +977,9 @@ const INFERENCE_EXTENSIONS: &[&str] = &[
 ];
 
 #[tauri::command]
-pub async fn start_ptt_recording(app: AppHandle) -> Result<String, String> {
+pub async fn start_ptt_recording(app: AppHandle, state: State<'_, AppState>) -> Result<String, String> {
+    // Push-to-talk always interrupts any in-flight spoken reply first.
+    kill_tts(&state.tts);
     let mut guard = PTT.lock().map_err(|e| e.to_string())?;
     if guard.is_some() {
         return Err("recording already active".to_owned());
@@ -853,12 +1005,16 @@ pub async fn stop_ptt_and_transcribe(state: State<'_, AppState>) -> Result<Strin
     };
     let rec = rec.ok_or_else(|| "no active recording".to_owned())?;
     let mut child = rec.child;
-    let _ = child.kill();
+    let pid = child.id();
+    if pid != 0 {
+        let _ = Command::new("kill").arg("-INT").arg(pid.to_string()).status();
+    }
     let _ = child.wait();
-    // barge-in: nothing else to stop here; frontend stops TTS.
+    // Give the recorder a moment to flush the WAV header.
+    std::thread::sleep(std::time::Duration::from_millis(120));
     let bytes = fs::read(&rec.path).map_err(|e| e.to_string())?;
     let _ = fs::remove_file(&rec.path);
-    if bytes.is_empty() { return Err("empty recording".to_owned()); }
+    if bytes.len() < 44 { return Err("recording too short or failed".to_owned()); }
 
     let key_id = state.db.first_enabled_key_id("Groq").map_err(|e| e.to_string())?
         .ok_or_else(|| "no enabled Groq key".to_owned())?;
@@ -890,29 +1046,309 @@ pub async fn stop_ptt_and_transcribe(state: State<'_, AppState>) -> Result<Strin
 }
 
 #[tauri::command]
+pub fn stop_ptt_recording() -> Result<(), String> {
+    let rec = {
+        let mut guard = PTT.lock().map_err(|e| e.to_string())?;
+        guard.take()
+    };
+    if let Some(mut rec) = rec {
+        let pid = rec.child.id();
+        if pid != 0 {
+            let _ = Command::new("kill").arg("-INT").arg(pid.to_string()).status();
+        }
+        let _ = rec.child.wait();
+        let _ = fs::remove_file(&rec.path);
+    }
+    Ok(())
+}
+
+#[tauri::command]
 pub async fn speak_text(text: String) -> Result<(), String> {
-    // Best-effort Piper TTS; fall back silently if unavailable.
-    if Command::new("piper").arg("--version").output().is_err() { return Ok(()); }
-    // Locate a model file.
-    let model = ["/usr/share/piper/voices/en_US-lessac-medium.onnx", "/usr/local/share/piper/en_US-lessac-medium.onnx"]
-        .iter().find(|p| Path::new(p).exists()).copied();
-    let Some(model) = model else { return Ok(()); };
-    let tmp = std::env::temp_dir().join(format!("ascension-tts-{}.wav", uuid::Uuid::new_v4()));
-    let status = Command::new("piper")
-        .arg("-m").arg(model)
-        .arg("-f").arg(&tmp)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .and_then(|mut c| {
-            use std::io::Write;
-            if let Some(mut stdin) = c.stdin.take() { let _ = stdin.write_all(text.as_bytes()); }
-            c.wait()
-        });
-    if status.map(|s| s.success()).unwrap_or(false) {
-        let _ = Command::new("paplay").arg(&tmp).status();
+    if text.trim().is_empty() { return Ok(()); }
+    // Try Piper first.
+    if Command::new("piper").arg("--version").output().is_ok() {
+        let model = find_piper_model();
+        if let Some(model) = model {
+            let tmp = std::env::temp_dir().join(format!("ascension-tts-{}.wav", uuid::Uuid::new_v4()));
+            let status = Command::new("piper")
+                .arg("-m").arg(&model)
+                .arg("-f").arg(&tmp)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .and_then(|mut c| {
+                    use std::io::Write;
+                    if let Some(mut stdin) = c.stdin.take() { let _ = stdin.write_all(text.as_bytes()); let _ = stdin.flush(); }
+                    c.wait()
+                });
+            if status.map(|s| s.success()).unwrap_or(false) && tmp.exists() {
+                play_wav(&tmp);
+                let _ = fs::remove_file(&tmp);
+                return Ok(());
+            }
+            let _ = fs::remove_file(&tmp);
+        }
+    }
+    // Fallback to espeak-ng.
+    if Command::new("espeak-ng").arg("--version").output().is_ok() {
+        let tmp = std::env::temp_dir().join(format!("ascension-tts-{}.wav", uuid::Uuid::new_v4()));
+        let status = Command::new("espeak-ng")
+            .arg("-w").arg(&tmp)
+            .arg(text.as_str())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        if status.map(|s| s.success()).unwrap_or(false) && tmp.exists() {
+            play_wav(&tmp);
+            let _ = fs::remove_file(&tmp);
+            return Ok(());
+        }
         let _ = fs::remove_file(&tmp);
     }
+    Ok(())
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ManagerCallTurnArgs {
+    pub meeting_id: String,
+    pub user_text: String,
+    #[serde(default = "default_turn_kind")]
+    pub turn_kind: String,
+    #[serde(default)]
+    pub spec: String,
+}
+
+fn default_turn_kind() -> String { "text".to_owned() }
+
+#[tauri::command]
+pub async fn manager_call_turn(
+    state: State<'_, AppState>,
+    args: ManagerCallTurnArgs,
+) -> Result<Value, String> {
+    let turn = state
+        .db
+        .manager_call_turn(&args.meeting_id, &args.user_text, &args.turn_kind, &args.spec)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(json!({
+        "speaker": turn.speaker,
+        "reply_text": turn.reply_text,
+        "text": turn.reply_text,
+        "updated_spec": turn.updated_spec,
+        "meeting_id": args.meeting_id,
+    }))
+}
+
+fn find_piper_model() -> Option<String> {
+    let home = std::env::var("HOME").unwrap_or_default();
+    let mut roots = vec![String::from("/usr/share/piper"), String::from("/usr/local/share/piper")];
+    if !home.trim().is_empty() {
+        roots.insert(0, format!("{home}/.local/share/piper"));
+    }
+    for root in roots {
+        if let Ok(entries) = std::fs::read_dir(&root) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.extension().and_then(|e| e.to_str()) == Some("onnx") {
+                    return Some(path.to_string_lossy().to_string());
+                }
+                // one level deeper
+                if path.is_dir() {
+                    if let Ok(sub) = std::fs::read_dir(&path) {
+                        for e in sub.flatten() {
+                            let p = e.path();
+                            if p.extension().and_then(|x| x.to_str()) == Some("onnx") {
+                                return Some(p.to_string_lossy().to_string());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn play_wav(path: &std::path::Path) {
+    for player in ["pw-play", "paplay", "aplay"] {
+        if Command::new(player).arg(path).status().map(|s| s.success()).unwrap_or(false) {
+            return;
+        }
+    }
+}
+
+fn player_program() -> Option<&'static str> {
+    for player in ["pw-play", "paplay", "aplay"] {
+        if Command::new(player).arg("--version").output().is_ok() {
+            return Some(player);
+        }
+    }
+    None
+}
+
+/// Distinct native voice profile per seated role: (pitch 0-99, speed wpm).
+fn role_voice(speaker: &str) -> (u32, u32) {
+    match speaker.to_ascii_lowercase().as_str() {
+        "plan" => (55, 165),
+        "dev" => (35, 175),
+        "marketing" => (60, 160),
+        "qa" => (50, 155),
+        "red" => (25, 150),
+        "blue" => (65, 170),
+        _ => (45, 160),
+    }
+}
+
+fn clean_speech_text(text: &str) -> String {
+    let stripped: String = text
+        .chars()
+        .map(|character| match character {
+            '*' | '#' | '`' | '_' | '~' | '>' => ' ',
+            '\n' | '\r' | '\t' => ' ',
+            other => other,
+        })
+        .collect();
+    let collapsed = stripped.split_whitespace().collect::<Vec<_>>().join(" ");
+    collapsed.chars().take(1200).collect()
+}
+
+fn kill_tts(slot: &Mutex<Option<Child>>) {
+    if let Ok(mut guard) = slot.lock() {
+        if let Some(mut child) = guard.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+fn emit_speaking(app: &AppHandle, speaker: &str, speaking: bool) {
+    let _ = app.emit("call_speaker_changed", json!({ "speaker": speaker, "speaking": speaking }));
+}
+
+/// Wait for the stored child to finish without holding the lock, so an
+/// `End Call` or `Push to Talk` interrupt can take and kill it at any time.
+fn wait_for_playback(slot: &Arc<Mutex<Option<Child>>>) {
+    loop {
+        std::thread::sleep(std::time::Duration::from_millis(60));
+        let mut guard = match slot.lock() { Ok(guard) => guard, Err(_) => return };
+        match guard.as_mut() {
+            Some(child) => match child.try_wait() {
+                Ok(Some(_)) => { *guard = None; return; }
+                Ok(None) => {}
+                Err(_) => { *guard = None; return; }
+            },
+            None => return,
+        }
+    }
+}
+
+fn play_espeak(app: &AppHandle, slot: &Arc<Mutex<Option<Child>>>, text: &str, speaker: &str, player: &str) -> bool {
+    let (pitch, _speed) = role_voice(speaker);
+    let mut espeak = match Command::new("espeak-ng")
+        .args(["-v", "en-us", "-s", "165", "-p", &pitch.to_string(), "--stdout"])
+        .arg(text)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+    {
+        Ok(child) => child,
+        Err(_) => return false,
+    };
+    let stdout = match espeak.stdout.take() {
+        Some(stdout) => stdout,
+        None => { let _ = espeak.wait(); return false; }
+    };
+    let mut command = Command::new(player);
+    if player != "aplay" {
+        command.arg("-");
+    }
+    let child = match command.stdin(Stdio::from(stdout)).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
+        Ok(child) => child,
+        Err(_) => { let _ = espeak.kill(); let _ = espeak.wait(); return false; }
+    };
+    if let Ok(mut guard) = slot.lock() { *guard = Some(child); }
+    emit_speaking(app, speaker, true);
+    wait_for_playback(slot);
+    emit_speaking(app, speaker, false);
+    let _ = espeak.wait();
+    true
+}
+
+fn play_call_voice(app: AppHandle, slot: Arc<Mutex<Option<Child>>>, text: String, speaker: String) {
+    let Some(player) = player_program() else {
+        emit_speaking(&app, &speaker, false);
+        return;
+    };
+    let started = if Command::new("piper").arg("--version").output().is_ok() {
+        match find_piper_model() {
+            Some(model) => {
+                let tmp = std::env::temp_dir().join(format!("ascension-call-{}.wav", uuid::Uuid::new_v4()));
+                let generated = Command::new("piper")
+                    .arg("-m").arg(&model)
+                    .arg("-f").arg(&tmp)
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+                    .and_then(|mut child| {
+                        use std::io::Write;
+                        if let Some(mut stdin) = child.stdin.take() {
+                            let _ = stdin.write_all(text.as_bytes());
+                            let _ = stdin.flush();
+                        }
+                        child.wait()
+                    });
+                let ok = generated.map(|status| status.success()).unwrap_or(false) && tmp.exists();
+                if ok {
+                    match Command::new(player).arg(&tmp).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
+                        Ok(child) => {
+                            if let Ok(mut guard) = slot.lock() { *guard = Some(child); }
+                            emit_speaking(&app, &speaker, true);
+                            wait_for_playback(&slot);
+                            let _ = fs::remove_file(&tmp);
+                            true
+                        }
+                        Err(_) => { let _ = fs::remove_file(&tmp); false }
+                    }
+                } else {
+                    let _ = fs::remove_file(&tmp);
+                    false
+                }
+            }
+            None => false,
+        }
+    } else {
+        false
+    };
+    if !started {
+        play_espeak(&app, &slot, &text, &speaker, player);
+    }
+    emit_speaking(&app, &speaker, false);
+}
+
+/// Synthesize and play a boardroom reply natively on Linux. The active player
+/// child is stored in `AppState` so End Call / Push to Talk kills it instantly.
+#[tauri::command]
+pub fn speak_call_turn(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    text: String,
+    speaker: Option<String>,
+) -> Result<(), String> {
+    let clean = clean_speech_text(&text);
+    if clean.trim().is_empty() {
+        return Ok(());
+    }
+    let speaker = speaker.filter(|value| !value.trim().is_empty()).unwrap_or_else(|| "Manager".to_owned());
+    kill_tts(&state.tts);
+    let slot = state.tts.clone();
+    std::thread::spawn(move || play_call_voice(app, slot, clean, speaker));
+    Ok(())
+}
+
+#[tauri::command]
+pub fn stop_tts_playback(state: State<'_, AppState>) -> Result<(), String> {
+    kill_tts(&state.tts);
     Ok(())
 }

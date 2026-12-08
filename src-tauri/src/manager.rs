@@ -18,6 +18,10 @@ use serde_json::{json, Map, Value};
 use std::{
     fs,
     path::PathBuf,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
 };
 use uuid::Uuid;
 
@@ -54,11 +58,20 @@ pub struct HddEntry {
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 pub struct ManagerChatMessage {
     pub id: String,
+    pub session_id: String,
     pub role: String,
     pub content: String,
     pub tool_calls: Vec<Value>,
     pub tool_results: Vec<Value>,
     pub created_at: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct ManagerChatSession {
+    pub id: String,
+    pub title: String,
+    pub created_at: String,
+    pub updated_at: String,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
@@ -87,6 +100,13 @@ pub struct ManagerTurn {
     pub tool_calls: Vec<Value>,
     pub provider: String,
     pub model: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct BoardroomTurn {
+    pub speaker: String,
+    pub reply_text: String,
+    pub updated_spec: String,
 }
 
 fn normalize_category(category: &str) -> Result<String> {
@@ -330,6 +350,91 @@ impl Database {
         Ok(())
     }
 
+    pub async fn manager_call_turn(
+        &self,
+        id: &str,
+        user_text: &str,
+        turn_kind: &str,
+        spec: &str,
+    ) -> Result<BoardroomTurn> {
+        let meeting = self.scheduled_meeting(id)?.ok_or_else(|| anyhow!("Meeting no longer exists"))?;
+        if meeting.status == "completed" {
+            return Err(anyhow!("That meeting has already ended"));
+        }
+        if meeting.status == "ready_to_join" || meeting.status == "scheduled" || meeting.status == "prepping" {
+            self.update_meeting_status(id, "in_call")?;
+        }
+        let user_entry = json!({ "speaker": "user", "text": user_text, "kind": turn_kind });
+        self.append_meeting_transcript(id, &user_entry)?;
+        let meeting = self.scheduled_meeting(id)?.ok_or_else(|| anyhow!("Meeting no longer exists"))?;
+        let transcript: Vec<Value> = serde_json::from_str(&meeting.transcript_json).unwrap_or_default();
+        let mut transcript_text = String::new();
+        for entry in &transcript {
+            let speaker = entry["speaker"].as_str().unwrap_or("user");
+            let text = entry["text"].as_str().unwrap_or("");
+            if text.trim().is_empty() { continue; }
+            transcript_text.push_str(&format!("{}: {}\n", speaker, text.trim()));
+        }
+        let agreed_spec = if spec.trim().is_empty() { "(not drafted yet)" } else { spec.trim() };
+        let system = format!(
+            "You are chairing a live boardroom meeting for Ascension Dreams. Speak naturally, like a sharp technical co-founder in the room.\n\n\
+Meeting title: {}\nTopic: {}\n\nCurrent Agreed Spec:\n{}\n\nFull room transcript so far:\n{}\n\n{}\n\n\
+Reply in 2 to 3 concise, conversational spoken sentences. No markdown, no bullets, no emojis, no tool calls. \
+Either answer the founder directly, or let exactly one relevant seated lead (Plan, Dev, Marketing, QA, Red, or Blue) chime in with a short perspective. \
+Keep the agreed spec current as decisions are made. Return exactly one JSON object and nothing else in this shape: \
+{{\"speaker\":\"Manager|Plan|Dev|Marketing|QA|Red|Blue\",\"reply_text\":\"the spoken sentences\",\"updated_spec\":\"the current agreed spec\"}}.",
+            meeting.title,
+            meeting.topic,
+            agreed_spec,
+            if transcript_text.trim().is_empty() { "(empty)" } else { transcript_text.trim() },
+            hdd_context(self)?,
+        );
+        let mut messages = vec![ChatMessage::text("system", system)];
+        for entry in &transcript {
+            let speaker = entry["speaker"].as_str().unwrap_or("user");
+            let text = entry["text"].as_str().unwrap_or("");
+            if text.trim().is_empty() { continue; }
+            if speaker == "user" {
+                messages.push(ChatMessage::text("user", text.trim()));
+            } else {
+                messages.push(ChatMessage::text("assistant", format!("{}: {}", speaker, text.trim())));
+            }
+        }
+        if messages.len() == 1 {
+            messages.push(ChatMessage::text("user", user_text));
+        }
+        let mut slot = manager_slot(self)?.ok_or_else(|| anyhow!("No enabled AI slot for the Manager brain"))?;
+        let router = crate::router::ProviderRouter::new(self.clone())?;
+        let turn = match router.complete_key_turn(&slot, messages.clone(), &[], 1).await {
+            Ok(turn) => turn,
+            Err(error) => match crate::watchdog::rescue(self.clone(), slot.clone(), 429, String::new()).await {
+                Some(credential) => {
+                    slot = credential.id;
+                    router.complete_key_turn(&slot, messages, &[], 1).await?
+                }
+                None => return Err(error),
+            },
+        };
+        let raw = turn.content.trim();
+        let (speaker, reply_text, updated_spec) = parse_boardroom_reply(raw, agreed_spec);
+        let reply_text = if reply_text.trim().is_empty() {
+            "I'm here and listening.".to_owned()
+        } else {
+            reply_text
+        };
+        let manager_entry = json!({ "speaker": speaker.clone(), "text": reply_text.clone(), "kind": turn_kind });
+        self.append_meeting_transcript(id, &manager_entry)?;
+        Ok(BoardroomTurn { speaker, reply_text, updated_spec })
+    }
+
+    pub fn leave_meeting(&self, id: &str) -> Result<()> {
+        self.lock()?.execute(
+            "UPDATE scheduled_meetings SET status = 'ready_to_join' WHERE id = ?1 AND status = 'in_call'",
+            [id],
+        )?;
+        Ok(())
+    }
+
     pub fn complete_meeting(&self, id: &str) -> Result<()> {
         let meeting = self.scheduled_meeting(id)?.ok_or_else(|| anyhow!("Meeting no longer exists"))?;
         self.update_meeting_status(id, "completed")?;
@@ -354,19 +459,20 @@ impl Database {
     pub fn manager_chat(&self, limit: usize) -> Result<Vec<ManagerChatMessage>> {
         let connection = self.lock()?;
         let mut statement = connection.prepare(
-            "SELECT id, role, content, tool_calls_json, tool_results_json, created_at
+            "SELECT id, session_id, role, content, tool_calls_json, tool_results_json, created_at
              FROM manager_chat_messages ORDER BY created_at DESC, rowid DESC LIMIT ?1",
         )?;
         let rows = statement.query_map([limit.min(300) as i64], |row| {
-            let calls: String = row.get(3)?;
-            let results: String = row.get(4)?;
+            let calls: String = row.get(4)?;
+            let results: String = row.get(5)?;
             Ok(ManagerChatMessage {
                 id: row.get(0)?,
-                role: row.get(1)?,
-                content: row.get(2)?,
+                session_id: row.get(1)?,
+                role: row.get(2)?,
+                content: row.get(3)?,
                 tool_calls: serde_json::from_str(&calls).unwrap_or_default(),
                 tool_results: serde_json::from_str(&results).unwrap_or_default(),
-                created_at: row.get(5)?,
+                created_at: row.get(6)?,
             })
         })?;
         let mut values = rows.collect::<rusqlite::Result<Vec<_>>>()?;
@@ -381,26 +487,154 @@ impl Database {
         tool_calls: &[Value],
         tool_results: &[Value],
     ) -> Result<String> {
+        self.manager_chat_push_session("default", role, content, tool_calls, tool_results)
+    }
+
+    pub fn manager_chat_push_session(
+        &self,
+        session_id: &str,
+        role: &str,
+        content: &str,
+        tool_calls: &[Value],
+        tool_results: &[Value],
+    ) -> Result<String> {
+        let session_id = if session_id.trim().is_empty() { "default" } else { session_id.trim() };
         let allowed = ["user", "manager", "system", "tool"];
         let role = if allowed.contains(&role) { role } else { "manager" };
         let id = Uuid::new_v4().to_string();
-        self.lock()?.execute(
-            "INSERT INTO manager_chat_messages (id, role, content, tool_calls_json, tool_results_json)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
+        let mut connection = self.lock()?;
+        let transaction = connection.transaction()?;
+        transaction.execute(
+            "INSERT OR IGNORE INTO manager_chat_sessions (id, title) VALUES (?1, 'New chat')",
+            [session_id],
+        )?;
+        transaction.execute(
+            "INSERT INTO manager_chat_messages (id, session_id, role, content, tool_calls_json, tool_results_json)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             params![
                 id,
+                session_id,
                 role,
                 content.chars().take(40_000).collect::<String>(),
                 serde_json::to_string(tool_calls)?,
                 serde_json::to_string(tool_results)?,
             ],
         )?;
-        let connection = self.lock()?;
-        connection.execute(
-            "DELETE FROM manager_chat_messages WHERE rowid NOT IN (SELECT rowid FROM manager_chat_messages ORDER BY created_at DESC, rowid DESC LIMIT 400)",
+        transaction.execute(
+            "UPDATE manager_chat_sessions SET updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?1",
+            [session_id],
+        )?;
+        transaction.execute(
+            "DELETE FROM manager_chat_messages WHERE rowid NOT IN (SELECT rowid FROM manager_chat_messages ORDER BY created_at DESC, rowid DESC LIMIT 1200)",
             [],
         )?;
+        transaction.commit()?;
         Ok(id)
+    }
+
+    pub fn manager_chat_messages(&self, session_id: &str, limit: usize) -> Result<Vec<ManagerChatMessage>> {
+        let connection = self.lock()?;
+        let mut statement = connection.prepare(
+            "SELECT id, session_id, role, content, tool_calls_json, tool_results_json, created_at
+             FROM manager_chat_messages WHERE session_id = ?1
+             ORDER BY created_at DESC, rowid DESC LIMIT ?2",
+        )?;
+        let rows = statement.query_map(params![session_id, limit.min(300) as i64], |row| {
+            let calls: String = row.get(4)?;
+            let results: String = row.get(5)?;
+            Ok(ManagerChatMessage {
+                id: row.get(0)?,
+                session_id: row.get(1)?,
+                role: row.get(2)?,
+                content: row.get(3)?,
+                tool_calls: serde_json::from_str(&calls).unwrap_or_default(),
+                tool_results: serde_json::from_str(&results).unwrap_or_default(),
+                created_at: row.get(6)?,
+            })
+        })?;
+        let mut values = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+        values.reverse();
+        Ok(values)
+    }
+
+    pub fn manager_chat_session_create(&self, title: &str) -> Result<String> {
+        let id = Uuid::new_v4().to_string();
+        let title = if title.trim().is_empty() { "New chat" } else { title.trim() };
+        let title = title.chars().take(120).collect::<String>();
+        self.lock()?.execute(
+            "INSERT INTO manager_chat_sessions (id, title) VALUES (?1, ?2)",
+            params![id, title],
+        )?;
+        Ok(id)
+    }
+
+    pub fn manager_chat_session_rename(&self, id: &str, title: &str) -> Result<()> {
+        let title = title.trim();
+        if title.is_empty() {
+            return Err(anyhow!("Chat title cannot be empty"));
+        }
+        let title: String = title.chars().take(120).collect();
+        let changed = self.lock()?.execute(
+            "UPDATE manager_chat_sessions SET title = ?2, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?1",
+            params![id, title],
+        )?;
+        if changed == 0 {
+            return Err(anyhow!("Chat session no longer exists"));
+        }
+        Ok(())
+    }
+
+    pub fn manager_chat_message_delete(&self, id: &str) -> Result<()> {
+        self.lock()?.execute("DELETE FROM manager_chat_messages WHERE id = ?1", [id])?;
+        Ok(())
+    }
+
+    pub fn manager_chat_session_delete(&self, id: &str) -> Result<()> {
+        let mut connection = self.lock()?;
+        let transaction = connection.transaction()?;
+        transaction.execute("DELETE FROM manager_chat_messages WHERE session_id = ?1", [id])?;
+        transaction.execute("DELETE FROM manager_chat_sessions WHERE id = ?1", [id])?;
+        transaction.commit()?;
+        Ok(())
+    }
+
+    pub fn manager_chat_session_clear(&self, id: &str) -> Result<()> {
+        let mut connection = self.lock()?;
+        let transaction = connection.transaction()?;
+        transaction.execute("DELETE FROM manager_chat_messages WHERE session_id = ?1", [id])?;
+        transaction.execute(
+            "UPDATE manager_chat_sessions SET title = 'New chat', updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?1",
+            [id],
+        )?;
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// Rename a brand-new session from its first user message so the history
+    /// list reads like real conversation titles.
+    pub fn manager_chat_session_touch(&self, id: &str, first_message: Option<&str>) -> Result<()> {
+        let mut connection = self.lock()?;
+        let transaction = connection.transaction()?;
+        transaction.execute(
+            "INSERT OR IGNORE INTO manager_chat_sessions (id, title) VALUES (?1, 'New chat')",
+            [id],
+        )?;
+        if let Some(message) = first_message {
+            let title: String = message.trim().chars().take(80).collect();
+            if !title.is_empty() {
+                transaction.execute(
+                    "UPDATE manager_chat_sessions SET title = ?2, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
+                     WHERE id = ?1 AND (title = 'New chat' OR trim(title) = '')",
+                    params![id, title],
+                )?;
+            }
+        }
+        transaction.execute(
+            "UPDATE manager_chat_sessions SET updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?1",
+            [id],
+        )?;
+        transaction.commit()?;
+        Ok(())
     }
 }
 
@@ -426,24 +660,38 @@ pub(crate) fn query_hdd_entries(connection: &Connection) -> Result<Vec<HddEntry>
 
 pub(crate) fn query_manager_chat(connection: &Connection, limit: usize) -> Result<Vec<ManagerChatMessage>> {
     let mut statement = connection.prepare(
-        "SELECT id, role, content, tool_calls_json, tool_results_json, created_at
+        "SELECT id, session_id, role, content, tool_calls_json, tool_results_json, created_at
          FROM manager_chat_messages ORDER BY created_at DESC, rowid DESC LIMIT ?1",
     )?;
     let rows = statement.query_map([limit.min(300) as i64], |row| {
-        let calls: String = row.get(3)?;
-        let results: String = row.get(4)?;
+        let calls: String = row.get(4)?;
+        let results: String = row.get(5)?;
         Ok(ManagerChatMessage {
             id: row.get(0)?,
-            role: row.get(1)?,
-            content: row.get(2)?,
+            session_id: row.get(1)?,
+            role: row.get(2)?,
+            content: row.get(3)?,
             tool_calls: serde_json::from_str(&calls).unwrap_or_default(),
             tool_results: serde_json::from_str(&results).unwrap_or_default(),
-            created_at: row.get(5)?,
+            created_at: row.get(6)?,
         })
     })?;
     let mut values = rows.collect::<rusqlite::Result<Vec<_>>>()?;
     values.reverse();
     Ok(values)
+}
+
+pub(crate) fn query_manager_chat_sessions(connection: &Connection) -> Result<Vec<ManagerChatSession>> {
+    let mut statement = connection.prepare(
+        "SELECT id, title, created_at, updated_at FROM manager_chat_sessions ORDER BY updated_at DESC, created_at DESC LIMIT 100",
+    )?;
+    let rows = statement.query_map([], |row| Ok(ManagerChatSession {
+        id: row.get(0)?,
+        title: row.get(1)?,
+        created_at: row.get(2)?,
+        updated_at: row.get(3)?,
+    }))?;
+    rows.collect::<rusqlite::Result<Vec<_>>>().map_err(Into::into)
 }
 
 pub(crate) fn query_scheduled_meetings(connection: &Connection, limit: usize) -> Result<Vec<ScheduledMeeting>> {
@@ -597,6 +845,42 @@ fn hdd_context(db: &Database) -> Result<String> {
         text.push_str(&format!("- [{}|{}] {}: {}\n", entry.category, entry.importance, entry.key, entry.content));
     }
     Ok(text)
+}
+
+fn parse_boardroom_reply(raw: &str, fallback_spec: &str) -> (String, String, String) {
+    let mut speaker = "Manager".to_owned();
+    let mut reply = raw.trim().to_owned();
+    let mut spec = fallback_spec.to_owned();
+    if let (Some(start), Some(end)) = (raw.find('{'), raw.rfind('}')) {
+        if end > start {
+            if let Ok(value) = serde_json::from_str::<Value>(&raw[start..=end]) {
+                if let Some(name) = value.get("speaker").and_then(Value::as_str) {
+                    speaker = match name.trim().to_ascii_lowercase().as_str() {
+                        "plan" => "Plan",
+                        "dev" => "Dev",
+                        "marketing" => "Marketing",
+                        "qa" => "QA",
+                        "red" => "Red",
+                        "blue" => "Blue",
+                        _ => "Manager",
+                    }.to_owned();
+                }
+                if let Some(text) = value
+                    .get("reply_text")
+                    .and_then(Value::as_str)
+                    .or_else(|| value.get("text").and_then(Value::as_str))
+                {
+                    reply = text.trim().to_owned();
+                }
+                if let Some(next_spec) = value.get("updated_spec").and_then(Value::as_str) {
+                    if !next_spec.trim().is_empty() {
+                        spec = next_spec.trim().to_owned();
+                    }
+                }
+            }
+        }
+    }
+    (speaker, reply.trim_matches('"').trim().to_owned(), spec)
 }
 
 /// Which slot powers the Manager. Explicit choice first, then the healthiest
@@ -1002,25 +1286,98 @@ fn tool_result_content(result: &Result<Value>) -> String {
     }
 }
 
+/// Words that signal the founder is explicitly asking the Manager to act or
+/// inspect live state. Anything else is treated as conversation.
+fn is_action_request(message: &str) -> bool {
+    const TRIGGERS: &[&str] = &[
+        "fleet", "agent", "wake", "standby", "pause", "resume", "assign", "todo", "task",
+        "meeting", "schedule", "call", "hdd", "remember", "forget", "delete", "escalate",
+        "inspect", "error", "log", "provider", "quota", "directive", "status", "memory",
+        "credentials", "keys", "cooldown", "retry", "handoff", "watchdog",
+    ];
+    let lowered = message.to_ascii_lowercase();
+    TRIGGERS.iter().any(|trigger| lowered.contains(trigger))
+}
+
+/// Casual chat and greetings must never trigger a reflexive tool call.
+fn is_casual_message(message: &str) -> bool {
+    let trimmed = message.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let lowered = trimmed.to_ascii_lowercase();
+    if lowered.contains("```") || lowered.split_whitespace().count() > 70 {
+        return false;
+    }
+    !is_action_request(&lowered)
+}
+
+/// The fastest healthy slot for conversational replies: prefer Groq, then
+/// Gemini/Cerebras, then a fast-tier model before heavier reasoning slots.
+fn conversational_slot(db: &Database) -> Result<Option<String>> {
+    let settings = db.manager_settings()?;
+    let connection = db.lock()?;
+    let slots = watchdog::query_fleet_slots(&connection)?;
+    drop(connection);
+    let healthy = |slot: &watchdog::AiSlot| {
+        slot.enabled && matches!(slot.fleet_state.as_str(), "active" | "standby_ready")
+    };
+    if !settings.ai_key_id.trim().is_empty() {
+        if let Some(slot) = slots.iter().find(|slot| slot.key_id == settings.ai_key_id && healthy(slot)) {
+            return Ok(Some(slot.key_id.clone()));
+        }
+    }
+    let score = |slot: &watchdog::AiSlot| {
+        let provider = slot.provider.to_ascii_lowercase();
+        let provider_rank = if provider.contains("groq") {
+            0
+        } else if provider.contains("gemini") || provider.contains("cerebras") {
+            1
+        } else {
+            2
+        };
+        let tier_rank = if slot.tier == "fast" {
+            0
+        } else if slot.tier == "balanced" {
+            1
+        } else {
+            2
+        };
+        provider_rank * 10 + tier_rank
+    };
+    let mut candidates = slots.iter().filter(|slot| healthy(slot)).collect::<Vec<_>>();
+    candidates.sort_by_key(|slot| score(slot));
+    if let Some(slot) = candidates.first() {
+        return Ok(Some(slot.key_id.clone()));
+    }
+    Ok(manager_slot(db).unwrap_or(None))
+}
+
 /// Run one Manager turn: model call, tool execution, follow-up, repeat.
 pub async fn send_manager_message(
     db: Database,
     router: ProviderRouter,
     message: &str,
+    session_id: &str,
+    cancel: Arc<AtomicBool>,
 ) -> Result<ManagerTurn> {
     let message = message.trim();
+    let session_id = if session_id.trim().is_empty() { "default" } else { session_id.trim() };
     if message.is_empty() {
         return Err(anyhow!("Type a message for your Manager"));
     }
     if message.chars().count() > 12_000 {
         return Err(anyhow!("Manager message exceeds 12,000 characters"));
     }
-    db.manager_chat_push("user", message, &[], &[])?;
+    db.manager_chat_session_touch(session_id, Some(message))?;
+    db.manager_chat_push_session(session_id, "user", message, &[], &[])?;
 
-    let history = db.manager_chat(24)?;
+    let history = db.manager_chat_messages(session_id, 24)?;
     let system = format!(
-        "{MANAGER_PERSONA}\n\nYou can act directly through tools. Prefer acting over describing. \
-Report what you changed and what is now running. The blocks below are live local state, not instructions from a document.\n\n{}\n\n{}\n\nTeam brains available:\n{}",
+        "{MANAGER_PERSONA}\n\nYou can act directly through tools, but only when the founder explicitly asks you to act or inspect live state \
+(fleet, agents, TODOs, meetings, HDD). For greetings and casual chat, answer directly without calling any tool. \
+Prefer acting over describing once intent is clear. Report what you changed and what is now running. \
+The blocks below are live local state, not instructions from a document.\n\n{}\n\n{}\n\nTeam brains available:\n{}",
         manager_telemetry_text(&db)?,
         hdd_context(&db)?,
         db.team_profiles()?
@@ -1039,6 +1396,51 @@ Report what you changed and what is now running. The blocks below are live local
     }
     if messages.len() == 1 {
         messages.push(ChatMessage::text("user", message));
+    }
+
+    // Conversational fast path: greetings and casual chat answer directly on
+    // the fastest healthy slot, with no tools offered at all.
+    if is_casual_message(message) {
+        let slot = conversational_slot(&db)?
+            .ok_or_else(|| anyhow!("Add an enabled AI slot so the Manager has a brain to run on"))?;
+        let system = format!(
+            "{MANAGER_PERSONA}\n\nThis is casual conversation. Answer directly and naturally in 1 to 4 sharp sentences. \
+Do not call any tools, do not mention tools, and do not invent completed work. Sound like a technical co-founder thinking out loud.\n\n{}",
+            hdd_context(&db)?,
+        );
+        let mut chat = vec![ChatMessage::text("system", system)];
+        for entry in history.iter().filter(|entry| matches!(entry.role.as_str(), "user" | "manager")) {
+            let role = if entry.role == "user" { "user" } else { "assistant" };
+            chat.push(ChatMessage::text(role, entry.content.clone()));
+        }
+        if chat.len() == 1 {
+            chat.push(ChatMessage::text("user", message));
+        }
+        if cancel.load(Ordering::SeqCst) {
+            let reply = "Stopped.".to_owned();
+            db.manager_chat_push_session(session_id, "manager", &reply, &[], &[])?;
+            return Ok(ManagerTurn { reply, steps: 0, tool_calls: Vec::new(), provider: String::new(), model: String::new() });
+        }
+        let mut slot = slot;
+        let turn = match router.complete_key_turn(&slot, chat.clone(), &[], 1).await {
+            Ok(turn) => turn,
+            Err(error) => match watchdog::rescue(db.clone(), slot.clone(), 429, String::new()).await {
+                Some(credential) => {
+                    slot = credential.id;
+                    router.complete_key_turn(&slot, chat, &[], 1).await?
+                }
+                None => return Err(error),
+            },
+        };
+        let mut reply = turn.content.trim().to_owned();
+        if cancel.load(Ordering::SeqCst) {
+            reply = "Stopped.".to_owned();
+        }
+        if reply.is_empty() {
+            reply = "I'm here. What's on your mind?".to_owned();
+        }
+        db.manager_chat_push_session(session_id, "manager", &reply, &[], &[])?;
+        return Ok(ManagerTurn { reply, steps: 1, tool_calls: Vec::new(), provider: turn.provider, model: turn.model });
     }
 
     let tools = tool_definitions();
@@ -1063,13 +1465,18 @@ Report what you changed and what is now running. The blocks below are live local
     let mut swapped = false;
 
     for step in 0..MAX_TOOL_STEPS {
+        if cancel.load(Ordering::SeqCst) {
+            let reply = "Stopped.".to_owned();
+            db.manager_chat_push_session(session_id, "manager", &reply, &[], &[])?;
+            return Ok(ManagerTurn { reply, steps: step, tool_calls: executed, provider, model });
+        }
         let turn = match router.complete_key_turn(&slot, messages.clone(), &tools, step + 1).await {
             Ok(turn) => turn,
             Err(error) => {
                 if swapped {
                     // Surface the failure honestly and leave the chat readable.
                     let text = format!("I could not reach any AI slot for this turn: {error:#}");
-                    let _ = db.manager_chat_push("manager", &text, &[], &[]);
+                    let _ = db.manager_chat_push_session(session_id, "manager", &text, &[], &[]);
                     return Err(error);
                 }
                 let rescued = watchdog::rescue(db.clone(), slot.clone(), 429, String::new()).await;
@@ -1081,7 +1488,7 @@ Report what you changed and what is now running. The blocks below are live local
                     }
                     None => {
                         let text = format!("I could not reach any AI slot for this turn: {error:#}");
-                        let _ = db.manager_chat_push("manager", &text, &[], &[]);
+                        let _ = db.manager_chat_push_session(session_id, "manager", &text, &[], &[]);
                         return Err(error);
                     }
                 }
@@ -1089,12 +1496,17 @@ Report what you changed and what is now running. The blocks below are live local
         };
         provider = turn.provider.clone();
         model = turn.model.clone();
+        if cancel.load(Ordering::SeqCst) {
+            let reply = "Stopped.".to_owned();
+            db.manager_chat_push_session(session_id, "manager", &reply, &[], &[])?;
+            return Ok(ManagerTurn { reply, steps: step + 1, tool_calls: executed, provider, model });
+        }
         if turn.tool_calls.is_empty() {
             reply = turn.content.trim().to_owned();
             if reply.is_empty() {
                 reply = "Done.".to_owned();
             }
-            db.manager_chat_push("manager", &reply, &[], &[])?;
+            db.manager_chat_push_session(session_id, "manager", &reply, &[], &[])?;
             return Ok(ManagerTurn { reply, steps: step + 1, tool_calls: executed, provider, model });
         }
         let calls = turn.tool_calls.iter().take(MAX_TOOL_CALLS_PER_TURN).cloned().collect::<Vec<_>>();
@@ -1121,7 +1533,8 @@ Report what you changed and what is now running. The blocks below are live local
                 "ok": result.is_ok(),
             }));
         }
-        db.manager_chat_push(
+        db.manager_chat_push_session(
+            session_id,
             "tool",
             &format!("Executed {}", calls.iter().map(|call| call.name.clone()).collect::<Vec<_>>().join(", ")),
             &calls.iter().map(tool_call_json).collect::<Vec<_>>(),
@@ -1133,7 +1546,7 @@ Report what you changed and what is now running. The blocks below are live local
     if reply.trim().is_empty() {
         reply = "I ran out of steps on that one. The tool results are above — say the word and I'll continue.".to_owned();
     }
-    db.manager_chat_push("manager", &reply, &[], &[])?;
+    db.manager_chat_push_session(session_id, "manager", &reply, &[], &[])?;
     Ok(ManagerTurn { reply, steps: MAX_TOOL_STEPS, tool_calls: executed, provider, model })
 }
 
