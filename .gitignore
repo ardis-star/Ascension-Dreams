@@ -1,13 +1,10 @@
-/target
+target/
 src-tauri/target/
+node_modules/
+dist/
 *.db
 *.db-wal
 *.db-shm
-.env
-.DS_Store
-
-target/
-*.db
 *.sqlite
 *.env
 *.key
