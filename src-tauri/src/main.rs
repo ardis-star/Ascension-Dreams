@@ -2,8 +2,12 @@
 
 mod commands;
 mod db;
+mod injector;
+mod manager;
+mod memory;
 mod router;
 mod vault;
+mod watchdog;
 mod worker;
 
 use std::{env, fs, path::PathBuf};
@@ -46,12 +50,33 @@ fn main() {
                 Ok(None) => {}
                 Err(error) => tracing::error!(error = %error, "one-time API-key import failed; the import file was left available for retry"),
             }
+            if let Err(error) = database.mirror_manager_hdd() {
+                tracing::warn!(error = %error, "could not mirror the Manager HDD");
+            }
             let provider_router = router::ProviderRouter::new(database.clone())?;
             app.manage(commands::AppState { db: database.clone(), router: provider_router.clone() });
 
             let app_handle = app.handle().clone();
+            let worker_db = database.clone();
             tauri::async_runtime::spawn(async move {
-                worker::run_scheduler(database, provider_router, app_handle).await;
+                worker::run_scheduler(worker_db, provider_router, app_handle).await;
+            });
+
+            // Lightweight fleet health monitor: retires expired cooldowns so
+            // standby capacity returns to the pool without a manual nudge.
+            let watchdog_db = database.clone();
+            tauri::async_runtime::spawn(async move {
+                loop {
+                    tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                    let db = watchdog_db.clone();
+                    let tick = tokio::task::spawn_blocking(move || watchdog::health_tick(&db)).await;
+                    match tick {
+                        Ok(Ok(cleared)) if cleared > 0 => tracing::info!(cleared, "fleet watchdog retired expired cooldowns"),
+                        Ok(Err(error)) => tracing::warn!(error = %error, "fleet watchdog health tick failed"),
+                        Err(error) => tracing::warn!(error = %error, "fleet watchdog health tick join failed"),
+                        _ => {}
+                    }
+                }
             });
             Ok(())
         })
@@ -78,7 +103,30 @@ fn main() {
             commands::assign_task,
             commands::delete_task,
             commands::retry_task,
-            commands::send_ops_message
+            commands::send_ops_message,
+            commands::scan_workspace_brain,
+            commands::scan_and_store_workspace_brain,
+            commands::save_workspace_memory,
+            commands::save_shared_todo,
+            commands::update_shared_todo,
+            commands::delete_shared_todo,
+            commands::escalate_shared_todo,
+            commands::save_team_profile,
+            commands::save_injection,
+            commands::set_injection_enabled,
+            commands::delete_injection,
+            commands::set_skill_pinned,
+            commands::scan_skills,
+            commands::set_ai_tier,
+            commands::fleet_action,
+            commands::set_manager_slot,
+            commands::send_manager_message,
+            commands::save_hdd_entry,
+            commands::delete_hdd_entry,
+            commands::clear_manager_chat,
+            commands::start_ptt_recording,
+            commands::stop_ptt_and_transcribe,
+            commands::speak_text
         ])
         .run(tauri::generate_context!())
         .expect("error while running Ascension Dreams");

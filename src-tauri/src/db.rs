@@ -182,6 +182,141 @@ CREATE TABLE IF NOT EXISTS user_account (
     updated_at      TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
 );
 
+-- Shared workspace memory (Project Brain). Purely additive tables: no existing
+-- credential, task, or history row is altered or removed.
+CREATE TABLE IF NOT EXISTS workspace_memory (
+    workspace_path   TEXT PRIMARY KEY,
+    project_name     TEXT NOT NULL DEFAULT '',
+    project_summary  TEXT NOT NULL DEFAULT '',
+    hard_guardrails  TEXT NOT NULL DEFAULT '',
+    updated_at       TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);
+
+CREATE TABLE IF NOT EXISTS shared_todos (
+    id                TEXT PRIMARY KEY,
+    workspace_path    TEXT NOT NULL DEFAULT '',
+    title             TEXT NOT NULL DEFAULT '',
+    description       TEXT NOT NULL DEFAULT '',
+    assigned_team     TEXT NOT NULL DEFAULT 'Dev',
+    assigned_ai_id    TEXT,
+    status            TEXT NOT NULL DEFAULT 'pending',
+    priority          INTEGER NOT NULL DEFAULT 3,
+    complexity        TEXT NOT NULL DEFAULT 'medium',
+    target_files      TEXT NOT NULL DEFAULT '[]',
+    verification_cmd  TEXT NOT NULL DEFAULT '',
+    attempt_count     INTEGER NOT NULL DEFAULT 0,
+    last_error        TEXT NOT NULL DEFAULT '',
+    created_by        TEXT NOT NULL DEFAULT 'user',
+    updated_at        TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);
+
+CREATE TABLE IF NOT EXISTS handoff_feed (
+    id              TEXT PRIMARY KEY,
+    workspace_path  TEXT NOT NULL DEFAULT '',
+    actor_ai_id     TEXT NOT NULL DEFAULT '',
+    actor_team      TEXT NOT NULL DEFAULT '',
+    action_type     TEXT NOT NULL DEFAULT 'plan_created',
+    summary         TEXT NOT NULL DEFAULT '',
+    files_touched   TEXT NOT NULL DEFAULT '[]',
+    created_at      TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);
+
+CREATE TABLE IF NOT EXISTS team_profiles (
+    team_id               TEXT PRIMARY KEY,
+    role_mission          TEXT NOT NULL DEFAULT '',
+    system_persona        TEXT NOT NULL DEFAULT '',
+    guardrail_rules       TEXT NOT NULL DEFAULT '',
+    allowed_capabilities  TEXT NOT NULL DEFAULT '[]',
+    preferred_tier        TEXT NOT NULL DEFAULT 'balanced',
+    updated_at            TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);
+
+CREATE TABLE IF NOT EXISTS prompt_injections (
+    id          TEXT PRIMARY KEY,
+    scope       TEXT NOT NULL DEFAULT 'global',
+    target_id   TEXT NOT NULL DEFAULT '',
+    title       TEXT NOT NULL DEFAULT '',
+    content     TEXT NOT NULL DEFAULT '',
+    priority    INTEGER NOT NULL DEFAULT 50,
+    enabled     INTEGER NOT NULL DEFAULT 1,
+    created_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);
+
+CREATE TABLE IF NOT EXISTS injection_manifests (
+    id                      TEXT PRIMARY KEY,
+    task_id                 TEXT NOT NULL DEFAULT '',
+    ai_id                   TEXT NOT NULL DEFAULT '',
+    team_id                 TEXT NOT NULL DEFAULT '',
+    compiled_system_prompt  TEXT NOT NULL DEFAULT '',
+    compiled_user_context   TEXT NOT NULL DEFAULT '',
+    layers_summary_json     TEXT NOT NULL DEFAULT '[]',
+    total_chars             INTEGER NOT NULL DEFAULT 0,
+    created_at              TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);
+
+CREATE TABLE IF NOT EXISTS skill_pins (
+    path        TEXT PRIMARY KEY,
+    pinned      INTEGER NOT NULL DEFAULT 0,
+    label       TEXT NOT NULL DEFAULT '',
+    updated_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);
+
+CREATE TABLE IF NOT EXISTS ai_slot_state (
+    key_id                TEXT PRIMARY KEY,
+    capability_tier       TEXT NOT NULL DEFAULT '',
+    fleet_state           TEXT NOT NULL DEFAULT '',
+    cooldown_until        INTEGER NOT NULL DEFAULT 0,
+    consecutive_failures  INTEGER NOT NULL DEFAULT 0,
+    sub_role              TEXT NOT NULL DEFAULT '',
+    updated_at            TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);
+
+CREATE TABLE IF NOT EXISTS scheduled_meetings (
+    id                  TEXT PRIMARY KEY,
+    title               TEXT NOT NULL DEFAULT '',
+    topic               TEXT NOT NULL DEFAULT '',
+    scheduled_for       TEXT NOT NULL DEFAULT '',
+    status              TEXT NOT NULL DEFAULT 'scheduled',
+    participants_json   TEXT NOT NULL DEFAULT '[]',
+    prep_brief_json     TEXT NOT NULL DEFAULT '{}',
+    transcript_json     TEXT NOT NULL DEFAULT '[]',
+    created_at          TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);
+
+CREATE TABLE IF NOT EXISTS fleet_incidents (
+    id           TEXT PRIMARY KEY,
+    kind         TEXT NOT NULL DEFAULT '',
+    ai_id        TEXT NOT NULL DEFAULT '',
+    team         TEXT NOT NULL DEFAULT '',
+    detail       TEXT NOT NULL DEFAULT '',
+    status_code  INTEGER NOT NULL DEFAULT 0,
+    created_at   TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);
+
+CREATE TABLE IF NOT EXISTS manager_hdd_entries (
+    id          TEXT PRIMARY KEY,
+    category    TEXT NOT NULL DEFAULT 'project_notes',
+    key         TEXT NOT NULL DEFAULT '',
+    content     TEXT NOT NULL DEFAULT '',
+    importance  INTEGER NOT NULL DEFAULT 3,
+    updated_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);
+
+CREATE TABLE IF NOT EXISTS manager_chat_messages (
+    id                TEXT PRIMARY KEY,
+    role              TEXT NOT NULL DEFAULT 'manager',
+    content           TEXT NOT NULL DEFAULT '',
+    tool_calls_json   TEXT NOT NULL DEFAULT '[]',
+    tool_results_json TEXT NOT NULL DEFAULT '[]',
+    created_at        TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);
+
+CREATE TABLE IF NOT EXISTS manager_settings (
+    id            INTEGER PRIMARY KEY CHECK (id = 1),
+    ai_key_id     TEXT NOT NULL DEFAULT '',
+    display_name  TEXT NOT NULL DEFAULT 'Right-Hand Man'
+);
+
 "#;
 
 const IMPORTED_POOL_ALIAS: &str = "__imported_pool__";
@@ -446,6 +581,10 @@ pub struct AiUnit {
     pub tokens_remaining: Option<i64>,
     pub tokens_limit: Option<i64>,
     pub cooldown_until: i64,
+    pub capability_tier: String,
+    pub fleet_state: String,
+    pub consecutive_failures: i64,
+    pub sub_role: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -500,6 +639,19 @@ pub struct WorkspaceSnapshot {
     pub teams: Vec<AiTeam>,
     pub provider_states: Vec<ProviderState>,
     pub telemetry: Vec<TelemetryPoint>,
+    pub workspace_memory: Option<crate::memory::WorkspaceMemory>,
+    pub shared_todos: Vec<crate::memory::SharedTodo>,
+    pub handoff: Vec<crate::memory::HandoffEntry>,
+    pub team_profiles: Vec<crate::injector::TeamProfile>,
+    pub injections: Vec<crate::injector::PromptInjection>,
+    pub manifests: Vec<crate::injector::InjectionManifest>,
+    pub skills: Vec<crate::injector::SkillEntry>,
+    pub manager_hdd: Vec<crate::manager::HddEntry>,
+    pub manager_chat: Vec<crate::manager::ManagerChatMessage>,
+    pub manager_settings: crate::manager::ManagerSettings,
+    pub fleet: crate::watchdog::FleetStatus,
+    pub incidents: Vec<crate::watchdog::FleetIncident>,
+    pub scheduled_meetings: Vec<crate::manager::ScheduledMeeting>,
 }
 
 #[derive(Clone)]
@@ -692,9 +844,29 @@ impl Database {
         let provider_states = query_provider_states(&connection)?;
         let telemetry = query_telemetry(&connection)?;
         let user = query_user_account(&connection)?;
+        let workspace_memory = crate::memory::query_workspace_memory(&connection, &project_path)?;
+        let shared_todos = crate::memory::query_shared_todos(&connection, &project_path)?;
+        let handoff = crate::memory::query_handoff(&connection, &project_path, 12)?;
+        let team_profiles = crate::injector::query_team_profiles(&connection)?;
+        let injections = crate::injector::query_prompt_injections(&connection)?;
+        let manifests = crate::injector::query_manifests(&connection, 25)?;
+        let pinned = {
+            let mut statement = connection.prepare("SELECT path FROM skill_pins WHERE pinned = 1 ORDER BY path")?;
+            let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        let skills = crate::injector::discover_skills(&project_path, &pinned);
+        let manager_hdd = crate::manager::query_hdd_entries(&connection)?;
+        let manager_chat = crate::manager::query_manager_chat(&connection, 120)?;
+        let manager_settings = crate::manager::query_manager_settings(&connection)?;
+        let fleet = crate::watchdog::summarize_fleet(&crate::watchdog::query_fleet_slots(&connection)?);
+        let incidents = crate::watchdog::query_fleet_incidents(&connection, 25)?;
+        let scheduled_meetings = crate::manager::query_scheduled_meetings(&connection, 50)?;
         Ok(WorkspaceSnapshot {
             project_path, target_url, is_running: is_running != 0, user,
             agents, tasks, chat, logs, threats, runs, memories, keys, ai_units, teams, provider_states, telemetry,
+            workspace_memory, shared_todos, handoff, team_profiles, injections, manifests, skills,
+            manager_hdd, manager_chat, manager_settings, fleet, incidents, scheduled_meetings,
         })
     }
 
@@ -814,6 +986,16 @@ impl Database {
 
     /// Loads one individual AI unit by key id, decrypting material only at the
     /// moment a request is built. Used by direct per-AI testing.
+    pub fn first_enabled_key_id(&self, provider: &str) -> Result<Option<String>> {
+        let connection = self.lock()?;
+        let id = connection.query_row(
+            "SELECT id FROM api_keys WHERE provider = ?1 AND enabled = 1 ORDER BY pool_order, created_at, id LIMIT 1",
+            [provider],
+            |row| row.get::<_, String>(0),
+        ).optional()?;
+        Ok(id)
+    }
+
     pub fn credential_by_id(&self, key_id: &str) -> Result<StoredCredential> {
         let connection = self.lock()?;
         let (id, provider, model, routing_alias, base_url, stored_secret) = connection.query_row(
@@ -1339,6 +1521,8 @@ impl Database {
         transaction.execute("UPDATE agent_configs SET state = CASE WHEN api_key_id IS NULL THEN 'idle' ELSE 'ready' END, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?1", [agent_id])?;
         transaction.commit()?;
         drop(connection);
+        let linked_status = if success { "done" } else { "failed" };
+        let _ = self.sync_shared_todo_from_run(task_id, linked_status, error);
         self.assign_waiting_tasks()?;
         Ok(())
     }
@@ -1592,7 +1776,7 @@ fn append_task_link(description: &mut String, link: &str) -> Result<()> {
     Ok(())
 }
 
-fn bool_int(value: bool) -> i64 { if value { 1 } else { 0 } }
+pub(crate) fn bool_int(value: bool) -> i64 { if value { 1 } else { 0 } }
 
 fn derive_passcode(passcode: &str) -> (String, String) {
     let salt = Uuid::new_v4().as_bytes().to_vec();
@@ -1648,7 +1832,7 @@ pub fn provider_base_url(provider: &str) -> String {
     }
 }
 
-fn parse_string_vec(value: &str) -> Vec<String> { serde_json::from_str(value).unwrap_or_default() }
+pub(crate) fn parse_string_vec(value: &str) -> Vec<String> { serde_json::from_str(value).unwrap_or_default() }
 
 fn mask_secret(secret: &str) -> String {
     let chars: Vec<char> = secret.chars().collect();
@@ -1706,6 +1890,7 @@ fn migrate(connection: &mut Connection) -> Result<()> {
         ("user_account", "auto_login INTEGER NOT NULL DEFAULT 1"),
         ("user_account", "passcode_salt TEXT NOT NULL DEFAULT ''"),
         ("user_account", "updated_at TEXT NOT NULL DEFAULT ''"),
+        ("ai_slot_state", "sub_role TEXT NOT NULL DEFAULT ''"),
     ] {
         ensure_column(connection, table, column)?;
     }
@@ -1718,8 +1903,14 @@ fn migrate(connection: &mut Connection) -> Result<()> {
          CREATE INDEX IF NOT EXISTS idx_memory_agent ON agent_memory(agent_id, created_at);
          CREATE INDEX IF NOT EXISTS idx_pov_created ON pov_logs(created_at);
          CREATE INDEX IF NOT EXISTS idx_threat_created ON red_blue_threats(created_at);
-         CREATE INDEX IF NOT EXISTS idx_telemetry_provider ON telemetry_events(provider, model, sampled_at);"
+         CREATE INDEX IF NOT EXISTS idx_telemetry_provider ON telemetry_events(provider, model, sampled_at);
+         CREATE INDEX IF NOT EXISTS idx_shared_todos_workspace ON shared_todos(workspace_path, status, priority);
+         CREATE INDEX IF NOT EXISTS idx_handoff_workspace ON handoff_feed(workspace_path, created_at);
+         CREATE INDEX IF NOT EXISTS idx_injections_scope ON prompt_injections(scope, target_id, priority);
+         CREATE INDEX IF NOT EXISTS idx_manifests_created ON injection_manifests(created_at);
+         CREATE INDEX IF NOT EXISTS idx_hdd_category ON manager_hdd_entries(category, importance);"
     )?;
+    crate::injector::seed_team_profiles(connection)?;
     connection.execute("UPDATE agent_configs SET name = role WHERE name = ''", [])?;
     connection.execute("UPDATE api_keys SET routing_alias = model_alias WHERE routing_alias = 'worker' AND model_alias <> 'worker'", [])?;
     seed_default_teams(connection)?;
@@ -2195,7 +2386,7 @@ fn query_keys(connection: &Connection) -> Result<Vec<KeyRecord>> {
     rows.collect::<rusqlite::Result<Vec<_>>>().map_err(Into::into)
 }
 
-fn default_team_for_agent(agent_team: &str) -> &'static str {
+pub(crate) fn default_team_for_agent(agent_team: &str) -> &'static str {
     match agent_team {
         "development" => "Dev Team",
         "operations" => "Ops Team",
@@ -2236,6 +2427,21 @@ fn query_ai_units(connection: &Connection) -> Result<Vec<AiUnit>> {
         }
     }
 
+    let mut slot_states = HashMap::<String, (String, String, i64, String)>::new();
+    {
+        let mut statement = connection.prepare(
+            "SELECT key_id, capability_tier, fleet_state, consecutive_failures, COALESCE(sub_role,'') FROM ai_slot_state",
+        )?;
+        let rows = statement.query_map([], |row| Ok((
+            row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?, row.get::<_, i64>(3)?,
+            row.get::<_, String>(4)?,
+        )))?;
+        for row in rows {
+            let (key_id, tier, state, failures, sub_role) = row?;
+            slot_states.insert(key_id, (tier, state, failures, sub_role));
+        }
+    }
+
     let mut latencies = HashMap::<(String, String), f64>::new();
     {
         let mut statement = connection.prepare("SELECT provider, model, value FROM telemetry_events WHERE metric = 'latency' ORDER BY sampled_at DESC")?;
@@ -2259,12 +2465,25 @@ fn query_ai_units(connection: &Connection) -> Result<Vec<AiUnit>> {
         let key = (provider.clone(), primary_model.clone());
         let (cooldown_until, last_status, requests_remaining, requests_limit, tokens_remaining, tokens_limit) =
             states.get(&key).copied().unwrap_or((0, None, None, None, None, None));
+        let stored = slot_states.get(&id);
+        let stored_state = stored.map(|(_, state, _, _)| state.clone()).unwrap_or_default();
+        let capability_tier = stored
+            .map(|(tier, _, _, _)| tier.clone())
+            .filter(|tier| !tier.trim().is_empty())
+            .unwrap_or_else(|| crate::watchdog::infer_tier(&primary_model).to_owned());
+        let consecutive_failures = stored.map(|(_, _, failures, _)| *failures).unwrap_or(0);
+        let sub_role = stored.map(|(_, _, _, role)| role.clone()).unwrap_or_default();
+        let reserve = resolved_team == "Unassigned";
         let status = if !enabled {
             "paused"
-        } else if last_status.map(|code| code >= 400).unwrap_or(false) {
+        } else if stored_state == "error" {
             "error"
         } else if cooldown_until > now {
-            "cooldown"
+            if stored_state == "quota_exhausted" { "quota_exhausted" } else { "cooldown" }
+        } else if last_status.map(|code| code >= 400 && code != 402 && code != 429).unwrap_or(false) && stored_state.is_empty() {
+            "error"
+        } else if reserve {
+            "standby_ready"
         } else {
             "active"
         };
@@ -2273,6 +2492,7 @@ fn query_ai_units(connection: &Connection) -> Result<Vec<AiUnit>> {
             fallback_model, masked, enabled, routing_alias, agent_id, agent_role,
             status: status.to_owned(), last_status, latency_ms: latencies.get(&key).copied(),
             requests_remaining, requests_limit, tokens_remaining, tokens_limit, cooldown_until,
+            capability_tier, fleet_state: status.to_owned(), consecutive_failures, sub_role,
         });
     }
     Ok(units)
@@ -2334,10 +2554,23 @@ fn insert_telemetry(transaction: &rusqlite::Transaction<'_>, metric: &str, provi
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    fn test_database() -> Database {
+    /// Deterministic key fixture: real encrypted material in the test vault, with
+    /// an explicit provider/model/team so fleet tests never depend on import
+    /// heuristics.
+    pub(crate) fn insert_test_key(db: &Database, id: &str, provider: &str, model: &str, team: &str) -> String {
+        let material = db.vault.encrypt("test_secret_material_1234567890").expect("encrypt fixture key");
+        db.lock().expect("lock fixture database").execute(
+            "INSERT INTO api_keys (id, provider, label, key_material, model_alias, routing_alias, model_name, base_url, enabled, key_fingerprint, masked_key, pool_order, team)
+             VALUES (?1, ?2, ?3, ?4, 'worker', 'worker', ?5, ?6, 1, '', '****test', 0, ?7)",
+            params![id, provider, format!("{provider} {model}"), material, model, provider_base_url(provider), team],
+        ).expect("insert fixture key");
+        id.to_owned()
+    }
+
+    pub(crate) fn test_database() -> Database {
         let mut connection = Connection::open_in_memory().expect("create in-memory database");
         connection.execute_batch(SCHEMA).expect("create test schema");
         migrate(&mut connection).expect("migrate test schema");

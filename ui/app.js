@@ -10,7 +10,7 @@
   const state = {
     snapshot: null,
     lastSnapshotString: null,
-    view: "board",
+    view: "manager",
     opsDrawerOpen: true,
     drawerTab: "chat",
     priorityInterrupt: false,
@@ -23,6 +23,9 @@
     renderScheduled: false,
     agentMode: "teams",
     selectedTeam: null,
+    brainTab: "project",
+    brainTeam: "Dev",
+    managerSending: false,
   };
 
   const roles = [
@@ -37,10 +40,14 @@
     "Blue WAF": "Bulwark", "Blue Honeypot": "Decoy", "Blue Forensics": "Trace", "Senior Dev": "Apex",
   };
   const navItems = [
-    ["board", "Board", "grid"], ["tasks", "Tasks", "tasks"], ["agents", "Agents", "agents"],
+    ["manager", "Manager", "crown"], ["board", "Board", "grid"], ["brain", "Brain", "brain"],
+    ["tasks", "Tasks", "tasks"], ["agents", "Agents", "agents"],
     ["telemetry", "Telemetry", "pulse"], ["red", "Red Team", "sword"], ["blue", "Blue Team", "shield"],
     ["runs", "Runs", "clock"], ["profile", "Profile", "user"], ["settings", "Settings", "settings"],
   ];
+  const brainTabs = [["project", "Project Brain"], ["teams", "Team Brains"], ["rules", "Standing Rules & Skills"], ["xray", "Prompt X-Ray"]];
+  const teamOptions = ["Ops", "Plan", "Dev", "QA", "Red", "Blue"];
+  const todoStatuses = ["pending", "in_progress", "blocked", "review", "done", "failed"];
   const stageOptions = [["plan", "Plan"], ["dev", "Dev"], ["qa", "QA"], ["red-team", "Red"], ["blue-team", "Blue"], ["shipped", "Shipped"]];
   const profileStoreKey = "ascension.profile.v1";
   const profileEmblems = [
@@ -140,6 +147,8 @@
     user: '<circle cx="12" cy="8" r="3.5"/><path d="M4.5 20a7.5 7.5 0 0 1 15 0"/>',
     database: '<ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v7c0 1.7 3.6 3 8 3s8-1.3 8-3V5M4 12v7c0 1.7 3.6 3 8 3s8-1.3 8-3v-7"/>',
     search: '<circle cx="10.8" cy="10.8" r="6.8"/><path d="m16 16 4.5 4.5"/>',
+    crown: '<path d="M4 18h16M4.5 8.5 8 12l4-7 4 7 3.5-3.5L18 18H6L4.5 8.5Z"/>',
+    brain: '<path d="M9.5 4.5A3 3 0 0 0 6.6 8 3 3 0 0 0 5 13.5 3 3 0 0 0 8 18h1.5V4.5ZM14.5 4.5A3 3 0 0 1 17.4 8 3 3 0 0 1 19 13.5 3 3 0 0 1 16 18h-1.5V4.5Z"/><path d="M9.5 9h5M9.5 13h5"/>',
   };
 
   function icon(name, size = 17) {
@@ -224,14 +233,16 @@
         ${icon("folder", 16)}<span class="project-path">${escapeHtml(snapshot.project_path || "Choose project folder")}</span>
         <button class="project-select" type="button" data-action="choose-project" aria-label="Select project folder">${icon("chevron", 15)}</button>
       </div>
+      <button class="button-secondary" type="button" data-action="schedule-meeting">${icon("plus",14)}Schedule Meeting</button>
       <div class="top-spacer"></div>
+      ${(() => { const m = (state.snapshot.scheduled_meetings || []).find((x) => x.status === "ready_to_join" || x.status === "in_call"); return m ? `<button class="run-button is-running" type="button" data-action="join-call" data-id="${escapeHtml(m.id)}">${icon("play",15)}Join Call</button>` : ""; })()}
       <button class="user-pill" type="button" data-view="profile" title="Open profile"><span class="user-avatar">${avatarMarkup(loadProfilePrefs(), 14, user.username)}</span><span class="user-name">${escapeHtml(user.username)}</span></button>
       <button class="icon-button drawer-button${state.opsDrawerOpen ? " is-open" : ""}" type="button" data-action="toggle-drawer" aria-label="Toggle Ops Manager" title="Ops Manager">${icon("ops", 16)}</button>
       <button class="run-button${running ? " is-running" : ""}" type="button" data-action="toggle-run">${icon(running ? "pause" : "play", 15)}${running ? "Pause" : "Run"}</button>`;
   }
 
   function renderRail() {
-    $("#rail").innerHTML = navItems.map(([view, label, glyph], index) => `${index === 3 || index === 7 ? '<div class="rail-divider"></div>' : ""}<button class="rail-button${state.view === view ? " active" : ""}" type="button" data-view="${view}" aria-label="${label}" title="${label}">${icon(glyph, 19)}</button>`).join("");
+    $("#rail").innerHTML = navItems.map(([view, label, glyph], index) => `${index === 2 || index === 8 ? '<div class="rail-divider"></div>' : ""}<button class="rail-button${state.view === view ? " active" : ""}" type="button" data-view="${view}" aria-label="${label}" title="${label}">${icon(glyph, 19)}</button>`).join("");
   }
 
   function pageHeader(title, action = "") {
@@ -379,11 +390,27 @@
 
   function unitStatus(unit) {
     const status = unit.status || (unit.enabled ? "active" : "paused");
-    return {
-      key: status,
-      label: status.toUpperCase(),
-      badge: status === "error" ? "red" : status === "paused" ? "amber" : status === "cooldown" ? "blue" : "green",
+    const labels = {
+      standby_ready: "STANDBY READY",
+      quota_exhausted: "QUOTA OUT",
+      cooldown: "COOLDOWN",
+      paused: "PAUSED",
+      error: "ERROR",
+      active: "ACTIVE",
     };
+    return { key: status, label: labels[status] || status.toUpperCase(), badge: status === "error" ? "red" : status === "paused" ? "amber" : status === "cooldown" || status === "quota_exhausted" ? "blue" : "green" };
+  }
+
+  function tierLabel(tier) {
+    return ({ fast: "FAST", balanced: "BALANCED", heavy_reasoning: "HEAVY" })[tier] || "BALANCED";
+  }
+
+  function tierClass(tier) {
+    return tier === "heavy_reasoning" ? "heavy" : tier === "fast" ? "fast" : "";
+  }
+
+  function renderTierBadge(tier) {
+    return `<span class="badge tier-badge ${tierClass(tier)}" title="Capability tier">${tierLabel(tier)}</span>`;
   }
 
   function statValue(value, suffix = "") {
@@ -402,7 +429,7 @@
           <span class="agent-mark">${icon(teamIcon(unit.team), 18)}</span>
           <div class="agent-identity-copy"><div class="agent-name">${escapeHtml(unit.name)}</div><div class="agent-role">${escapeHtml(unit.provider)} · ${escapeHtml(unit.agent_role || unit.routing_alias || "pool")}</div></div>
         </div>
-        <span class="badge ${status.badge}">${escapeHtml(status.label)}</span>
+        <div class="agent-meta" style="justify-content:flex-end">${status.key === "standby_ready" ? '<span class="badge standby-badge">STANDBY READY</span>' : ""}${unit.sub_role ? `<span class="badge tier-badge">${escapeHtml(String(unit.sub_role).replaceAll("_"," ").toUpperCase())}</span>` : ""}${renderTierBadge(unit.capability_tier)}<span class="badge ${status.badge}">${escapeHtml(status.label)}</span></div>
       </div>
       <div class="ai-key-line"><span class="mono ai-masked">${escapeHtml(unit.masked || "****")}</span><span class="badge">${escapeHtml(unit.team || "Unassigned")}</span></div>
       <div class="ai-model-grid">
@@ -453,8 +480,11 @@
     const team = aiTeams().find((item) => item.name === name) || { name, purpose: "", routing_strategy: "balanced" };
     const members = aiUnits().filter((unit) => unit.team === name);
     const roster = members.length ? `<div class="ai-grid">${members.map(renderAiCard).join("")}</div>` : `<div class="empty-state"><div><strong>No AIs in ${escapeHtml(name)}</strong>Add an AI or move one here from the Solo roster.</div></div>`;
+    const boundNote = name === "QA Team"
+      ? (members.length > 3 ? `Scaled (${members.length})` : "3/3 Standard")
+      : (name === "Red Team" || name === "Blue Team") ? "Bounds 3–5" : "";
     return `<div class="team-breadcrumb"><button class="button-quiet" type="button" data-action="team-back">← Back to Teams</button><span class="mono">/ ${escapeHtml(name)}</span></div>
-      <div class="team-summary card"><div><h2 class="section-title">${escapeHtml(name)}</h2><p class="team-purpose">${escapeHtml(team.purpose || "No purpose set.")}</p></div><div class="team-summary-stats"><div class="metric-tile"><div class="value">${members.filter((unit) => unit.status === "active").length}/${members.length}</div><div class="label">Active / total</div></div><div class="metric-tile"><div class="value">${escapeHtml(team.routing_strategy || "balanced")}</div><div class="label">Routing</div></div></div></div>
+      <div class="team-summary card"><div><h2 class="section-title">${escapeHtml(name)} ${boundNote ? `<span class="badge tier-badge">${escapeHtml(boundNote)}</span>` : ""}</h2><p class="team-purpose">${escapeHtml(team.purpose || "No purpose set.")}</p></div><div class="team-summary-stats"><div class="metric-tile"><div class="value">${members.filter((unit) => unit.status === "active").length}/${members.length}</div><div class="label">Active / total</div></div><div class="metric-tile"><div class="value">${escapeHtml(team.routing_strategy || "balanced")}</div><div class="label">Routing</div></div></div></div>
       ${roster}`;
   }
 
@@ -599,9 +629,188 @@
     </div>`;
   }
 
+  function sharedTodoRows(todos, limit = 8) {
+    const rows = (todos || []).slice(0, limit);
+    if (!rows.length) return `<div class="empty-state"><div><strong>No shared TODOs</strong>Add work to the company board from here or from your Manager.</div></div>`;
+    return rows.map((todo) => `<div class="todo-row">
+      <div class="todo-row-head"><div class="todo-title">${escapeHtml(todo.title || "Untitled work")}</div><span class="badge">P${escapeHtml(todo.priority ?? 3)}</span></div>
+      <div class="todo-meta"><span class="badge tier-badge">${escapeHtml((todo.assigned_team || "Dev").toUpperCase())}</span><span class="badge ${todo.status === "done" ? "green" : todo.status === "failed" || todo.status === "blocked" ? "red" : "blue"}">${escapeHtml((todo.status || "pending").replaceAll("_", " ").toUpperCase())}</span><span class="badge">${escapeHtml((todo.complexity || "medium").replaceAll("_", " ").toUpperCase())}</span>${todo.attempt_count > 0 ? `<span class="form-note">${escapeHtml(todo.attempt_count)} attempt(s)</span>` : ""}</div>
+      ${todo.last_error ? `<div class="form-note">${escapeHtml(String(todo.last_error).slice(0, 140))}</div>` : ""}
+      <div class="todo-actions">
+        <select class="stage-select" data-todo-status="${escapeHtml(todo.id)}" aria-label="Status for ${escapeHtml(todo.title)}">${todoStatuses.map((status) => `<option value="${status}"${todo.status === status ? " selected" : ""}>${status.replaceAll("_", " ")}</option>`).join("")}</select>
+        <button class="button-quiet" type="button" data-action="todo-escalate" data-id="${escapeHtml(todo.id)}" title="Escalate to a heavy-reasoning AI">Escalate</button>
+        <button class="button-quiet" type="button" data-action="todo-delete" data-id="${escapeHtml(todo.id)}" title="Delete TODO">${icon("trash", 13)}</button>
+      </div>
+    </div>`).join("");
+  }
+
+  function renderManagerMessage(entry) {
+    if (entry.role === "tool") {
+      const calls = entry.tool_calls || [];
+      const results = entry.tool_results || [];
+      const pills = calls.length
+        ? calls.map((call, index) => {
+            const result = results[index]?.result || "";
+            const ok = !String(result).includes('"ok\":false');
+            return `<details><summary class="tool-pill${ok ? "" : " failed"}">${escapeHtml(call.name || "tool")}</summary><pre class="tool-result">${escapeHtml(result || "no output")}</pre></details>`;
+          }).join("")
+        : `<span class="tool-pill">${escapeHtml(entry.content || "tool")}</span>`;
+      return `<article class="manager-msg tool"><div class="role">Tool execution</div><div class="tool-stack">${pills}</div><div class="time">${escapeHtml(formatDate(entry.created_at))}</div></article>`;
+    }
+    const role = entry.role === "user" ? "You" : entry.role === "system" ? "System" : "Manager";
+    return `<article class="manager-msg ${entry.role === "user" ? "user" : ""}"><div class="role">${role}</div><div class="body">${escapeHtml(entry.content || "")}</div><div class="time">${escapeHtml(formatDate(entry.created_at))}</div></article>`;
+  }
+
+  function renderManager() {
+    const snapshot = state.snapshot;
+    const settings = snapshot.manager_settings || {};
+    const units = aiUnits();
+    const fleet = snapshot.fleet || {};
+    const todos = snapshot.shared_todos || [];
+    const hdd = snapshot.manager_hdd || [];
+    const degraded = (fleet.cooldown || 0) + (fleet.quota_exhausted || 0);
+    const slotOptions = units.length
+      ? units.map((unit) => `<option value="${escapeHtml(unit.id)}"${settings.ai_key_id === unit.id ? " selected" : ""}>${escapeHtml(unit.name)} · ${tierLabel(unit.capability_tier)} · ${escapeHtml(unitStatus(unit).label)}</option>`).join("")
+      : `<option value="">No AI slots available</option>`;
+    const stateLabel = (snapshot.manager_state || "IDLE").toUpperCase();
+    const hddRows = hdd.length
+      ? hdd.slice(0, 8).map((entry) => `<div class="hdd-row"><div class="hdd-cat">${escapeHtml(entry.category)}</div><div class="hdd-key">${escapeHtml(entry.key)} <span class="muted">· importance ${escapeHtml(entry.importance)}</span></div><div class="hdd-content">${escapeHtml(entry.content)}</div><div class="todo-actions"><button class="button-quiet" type="button" data-action="hdd-delete" data-id="${escapeHtml(entry.id)}">Delete</button></div></div>`).join("")
+      : `<div class="form-note">Nothing remembered yet. Your Manager writes durable facts here automatically.</div>`;
+    const opsRows = (snapshot.manager_tool_feed || []).slice(-12).reverse().map((entry) => `<details><summary class="tool-pill">${escapeHtml(entry.name || "tool")}</summary><pre class="tool-result">${escapeHtml(JSON.stringify(entry, null, 2))}</pre></details>`).join("") || `<div class="form-note">No tool calls yet.</div>`;
+    const headerAction = `<select class="field-select" data-manager-slot aria-label="Manager AI slot" style="max-width:280px"><option value="">${settings.ai_key_id ? "Auto (heavy reasoning)" : "Auto (heavy reasoning)"}</option>${slotOptions}</select><button class="button-quiet" type="button" data-action="manager-clear" title="Clear conversation">${icon("trash", 14)}Clear</button>`;
+    return `<div class="content-inner">${pageHeader("Manager", headerAction)}
+      <div class="manager-layout">
+        <section class="card manager-chat-card">
+          <div class="manager-chat-head"><div class="drawer-title">${icon("crown", 16)}${escapeHtml(settings.display_name || "Right-Hand Man")}</div><span class="badge">${stateLabel}</span></div>
+          <div class="manager-chat-scroll" id="manager-feed">
+            <div class="empty-state"><div><strong>Executive Operations &amp; Context</strong>Live state, context inspector, and tool feed below.</div></div>
+            <div class="manager-drawer">
+              ${card("Live State Banner", `<div class="pulse-grid"><div class="pulse-tile"><b>${escapeHtml(stateLabel)}</b><span>Manager state</span></div><div class="pulse-tile"><b>${escapeHtml(settings.ai_key_id ? "pinned" : "auto")}</b><span>Model/provider</span></div><div class="pulse-tile"><b>${escapeHtml(snapshot.active_directive || "none")}</b><span>Active directive</span></div></div>`)}
+              ${card("Currently Looking At", `<div class="workspace-pill">${icon("folder", 13)}<span>${escapeHtml(snapshot.project_path || "No workspace selected")}</span></div><div class="form-note" style="margin-top:8px">Active files: ${escapeHtml((snapshot.active_files || []).join(", ") || "none")}</div><div class="form-note">Shared TODO in focus: ${escapeHtml((snapshot.focused_todo_id || "none"))}</div><pre class="prompt-block">${escapeHtml(snapshot.active_manifest_summary || "No compiled manifest yet")}</pre>`)}
+              ${card("Real-Time Operations &amp; Watchdog Feed", `<div class="tool-stack">${opsRows}</div>`)}
+            </div>
+          </div>
+        </section>
+        <aside class="manager-drawer">
+          ${card("Live company pulse", `<div class="pulse-grid"><div class="pulse-tile"><b>${escapeHtml(fleet.active ?? 0)}</b><span>Active in teams</span></div><div class="pulse-tile"><b>${escapeHtml(fleet.standby_ready ?? 0)}</b><span>Standby reserve</span></div><div class="pulse-tile"><b>${escapeHtml(degraded)}</b><span>Cooldown / quota</span></div></div><div class="form-note" style="margin-top:8px">${escapeHtml(fleet.total ?? units.length)} total slots · ${escapeHtml(fleet.paused ?? 0)} paused · ${escapeHtml(fleet.error ?? 0)} error${(snapshot.incidents || []).length ? ` · ${(snapshot.incidents || []).length} incident(s) logged` : ""}</div><div class="todo-actions" style="margin-top:10px">${["Dev", "QA", "Plan"].map((team) => `<button class="button-quiet" type="button" data-action="wake-standby" data-team="${team}">${icon("bolt", 13)}Wake into ${team}</button>`).join("")}</div>`)}
+          ${card("Active workspace", `<div class="workspace-pill">${icon("folder", 13)}<span>${escapeHtml(snapshot.project_path || "No workspace selected")}</span></div><div class="todo-actions" style="margin-top:9px"><button class="button-secondary" type="button" data-action="choose-project">${icon("folder", 14)}Change</button><button class="button-quiet" type="button" data-view="brain">Open brain</button></div>`)}
+          ${card(`Shared TODO queue (${todos.length})`, sharedTodoRows(todos, 6))}
+          ${card("Manager HDD", `<div class="form-note" style="margin-bottom:6px">Persistent memory · SQLite + ${escapeHtml("~/.local/share/com.ascension.dreams/manager_hdd")}</div>${hddRows}<form id="hdd-form" class="form-stack" style="margin-top:10px"><div class="form-grid"><label><span class="field-label">Category</span><select class="field-select" name="category"><option value="user_profile">User profile</option><option value="preferences">Preferences</option><option value="project_notes">Project notes</option><option value="decisions">Decisions</option><option value="incident_log">Incident log</option><option value="standing_orders">Standing orders</option></select></label><label><span class="field-label">Key</span><input class="field-input" name="key" maxlength="160" placeholder="e.g. ui_palette" required></label></div><label><span class="field-label">Content</span><textarea class="field-textarea" name="content" maxlength="20000" placeholder="Durable fact your Manager should always know" required></textarea></label><button class="button-secondary" type="submit">${icon("plus", 13)}Save to HDD</button></form>`)}
+        </aside>
+      </div>
+    </div>`;
+  }
+
+  function brainTabBar() {
+    return `<div class="brain-tabs">${brainTabs.map(([id, label]) => `<button class="brain-tab${state.brainTab === id ? " active" : ""}" type="button" data-action="brain-tab" data-tab="${id}">${escapeHtml(label)}</button>`).join("")}</div>`;
+  }
+
+  function renderProjectBrain() {
+    const snapshot = state.snapshot;
+    const memory = snapshot.workspace_memory || { project_name: "", project_summary: "", hard_guardrails: "" };
+    const todos = snapshot.shared_todos || [];
+    const memoryCard = `<section class="card"><div class="card-title-row"><h2 class="card-title">Project brain</h2><button class="button-secondary" type="button" data-action="scan-brain">${icon("bolt", 14)}Auto-Scan Repo</button></div>
+      <form id="brain-memory-form" class="form-stack">
+        <label><span class="field-label">Project name</span><input class="field-input" name="project_name" maxlength="120" value="${escapeHtml(memory.project_name || "")}" placeholder="Ascension Dreams"></label>
+        <label><span class="field-label">Project summary · architecture, tech stack, entry points, build/test commands</span><textarea class="field-textarea" name="project_summary" maxlength="24000" placeholder="Run Auto-Scan Repo to draft this">${escapeHtml(memory.project_summary || "")}</textarea></label>
+        <label><span class="field-label">Hard guardrails · protected files, palette invariants, forbidden patterns</span><textarea class="field-textarea" name="hard_guardrails" maxlength="16000" placeholder="- Never touch credentials rows
+- UI palette is exactly five colors">${escapeHtml(memory.hard_guardrails || "")}</textarea></label>
+        <div class="todo-actions"><button class="button-primary" type="submit">Save brain</button><span class="form-note">Updated ${escapeHtml(formatDate(memory.updated_at))}</span></div>
+      </form>
+    </section>`;
+    const todoCard = `<section class="card"><div class="card-title-row"><h2 class="card-title">Shared TODOs (${todos.length})</h2></div>${sharedTodoRows(todos, 12)}
+      <form id="todo-form" class="form-stack" style="margin-top:13px;padding-top:13px;border-top:1px solid #2F4A63">
+        <label><span class="field-label">Title</span><input class="field-input" name="title" maxlength="180" placeholder="Outcome to achieve" required></label>
+        <label><span class="field-label">Acceptance criteria</span><textarea class="field-textarea" name="description" maxlength="20000" placeholder="What must be true when this is done?"></textarea></label>
+        <div class="form-grid"><label><span class="field-label">Team</span><select class="field-select" name="assigned_team">${teamOptions.map((team) => `<option value="${team}">${team}</option>`).join("")}</select></label><label><span class="field-label">Priority</span><select class="field-select" name="priority"><option value="1">P1</option><option value="2">P2</option><option value="3" selected>P3</option><option value="4">P4</option><option value="5">P5</option></select></label></div>
+        <div class="form-grid"><label><span class="field-label">Complexity</span><select class="field-select" name="complexity"><option value="small">Small</option><option value="medium" selected>Medium</option><option value="hard_bug">Hard bug</option></select></label><label><span class="field-label">Verification command</span><input class="field-input mono" name="verification_cmd" maxlength="400" placeholder="cd src-tauri && cargo test"></label></div>
+        <label><span class="field-label">Target files · one per line</span><textarea class="field-textarea mono" name="target_files" placeholder="src-tauri/src/main.rs"></textarea></label>
+        <button class="button-secondary" type="submit">${icon("plus", 13)}Add TODO</button>
+      </form>
+    </section>`;
+    return `<div class="brain-grid"><div class="brain-stack">${memoryCard}</div><div class="brain-stack">${todoCard}</div></div>`;
+  }
+
+  function renderTeamBrains() {
+    const profiles = state.snapshot.team_profiles || [];
+    const names = [...new Set([...teamOptions, ...profiles.map((profile) => profile.team_id)])];
+    const selected = names.includes(state.brainTeam) ? state.brainTeam : names[0];
+    const profile = profiles.find((item) => item.team_id === selected) || { team_id: selected, role_mission: "", system_persona: "", guardrail_rules: "", allowed_capabilities: [], preferred_tier: "balanced" };
+    const capabilities = ["read_repo", "write_patch", "run_check", "security_audit", "goose_research"];
+    const picker = `<div class="team-pick-list">${names.map((name) => `<button class="team-pick${name === selected ? " active" : ""}" type="button" data-action="brain-team" data-team="${escapeHtml(name)}">${escapeHtml(name)}</button>`).join("")}</div>`;
+    return `<section class="card">${picker}
+      <form id="team-brain-form" class="form-stack">
+        <input type="hidden" name="team_id" value="${escapeHtml(selected)}">
+        <label><span class="field-label">Mission · what ${escapeHtml(selected)} owns</span><textarea class="field-textarea" name="role_mission" maxlength="4000" placeholder="What this team is responsible for">${escapeHtml(profile.role_mission || "")}</textarea></label>
+        <label><span class="field-label">System persona · how these AIs think, format output, and use tools</span><textarea class="field-textarea" name="system_persona" maxlength="12000" placeholder="Inherited automatically by every AI dropped into this team">${escapeHtml(profile.system_persona || "")}</textarea></label>
+        <label><span class="field-label">Team guardrails</span><textarea class="field-textarea" name="guardrail_rules" maxlength="8000" placeholder="Constraints specific to this team">${escapeHtml(profile.guardrail_rules || "")}</textarea></label>
+        <div><span class="field-label">Allowed capabilities</span><div class="check-grid">${capabilities.map((capability) => `<label class="check-line"><input type="checkbox" name="capability" value="${capability}"${(profile.allowed_capabilities || []).includes(capability) ? " checked" : ""}>${capability.replaceAll("_", " ")}</label>`).join("")}</div></div>
+        <label><span class="field-label">Preferred reasoning tier for standby picks</span><select class="field-select" name="preferred_tier"><option value="fast"${profile.preferred_tier === "fast" ? " selected" : ""}>Fast</option><option value="balanced"${profile.preferred_tier === "balanced" ? " selected" : ""}>Balanced</option><option value="heavy_reasoning"${profile.preferred_tier === "heavy_reasoning" ? " selected" : ""}>Heavy reasoning</option></select></label>
+        <div class="todo-actions"><button class="button-primary" type="submit">Save team brain</button><button class="button-quiet" type="button" data-action="wake-standby" data-team="${escapeHtml(selected)}">${icon("bolt", 13)}Wake standby</button></div>
+      </form>
+    </section>`;
+  }
+
+  function renderRulesAndSkills() {
+    const injections = state.snapshot.injections || [];
+    const skills = state.snapshot.skills || [];
+    const rows = injections.length
+      ? injections.map((injection) => `<div class="injection-row"><div class="injection-head"><div class="injection-title">${escapeHtml(injection.title)}</div><div class="todo-actions"><span class="badge tier-badge">${escapeHtml(injection.scope.toUpperCase())}${injection.target_id ? ` · ${escapeHtml(injection.target_id)}` : ""}</span><span class="badge">P${escapeHtml(injection.priority)}</span><button class="button-quiet" type="button" data-action="injection-toggle" data-id="${escapeHtml(injection.id)}" data-enabled="${injection.enabled ? "true" : "false"}">${injection.enabled ? "Disable" : "Enable"}</button><button class="button-quiet" type="button" data-action="injection-delete" data-id="${escapeHtml(injection.id)}">${icon("trash", 13)}</button></div></div><div class="injection-body">${escapeHtml(injection.content)}</div></div>`).join("")
+      : `<div class="form-note">No standing rules yet. Global rules apply everywhere; workspace and team rules stack on top.</div>`;
+    const skillRows = skills.length
+      ? skills.map((skill) => `<div class="skill-row"><div><div class="todo-title">${escapeHtml(skill.label)}${skill.pinned ? ' <span class="badge standby-badge">PINNED</span>' : ""}</div><div class="skill-path">${escapeHtml(skill.path)}</div></div><button class="button-quiet" type="button" data-action="skill-pin" data-path="${escapeHtml(skill.path)}" data-pinned="${skill.pinned ? "true" : "false"}">${skill.pinned ? "Unpin" : "Pin"}</button></div>`).join("")
+      : `<div class="form-note">No playbooks found. Add Markdown files under .ascension/skills/ or .agents/skills/*/SKILL.md.</div>`;
+    return `<div class="brain-grid">
+      <section class="card"><div class="card-title-row"><h2 class="card-title">Standing rules &amp; injections</h2></div>${rows}
+        <form id="injection-form" class="form-stack" style="margin-top:13px;padding-top:13px;border-top:1px solid #2F4A63">
+          <div class="form-grid"><label><span class="field-label">Scope</span><select class="field-select" name="scope"><option value="global">Global</option><option value="workspace">Workspace</option><option value="team">Team</option></select></label><label><span class="field-label">Target · workspace path or team</span><input class="field-input" name="target_id" maxlength="400" placeholder="Dev, or leave blank for global"></label></div>
+          <div class="form-grid"><label><span class="field-label">Title</span><input class="field-input" name="title" maxlength="160" required placeholder="e.g. Never rename the vault column"></label><label><span class="field-label">Priority · 1 = highest</span><input class="field-input" name="priority" type="number" min="1" max="100" value="50"></label></div>
+          <label><span class="field-label">Rule content</span><textarea class="field-textarea" name="content" maxlength="20000" required></textarea></label>
+          <button class="button-secondary" type="submit">${icon("plus", 13)}Add standing rule</button>
+        </form>
+      </section>
+      <section class="card"><div class="card-title-row"><h2 class="card-title">Skill playbooks</h2></div>${skillRows}</section>
+    </div>`;
+  }
+
+  function renderPromptXray() {
+    const manifests = state.snapshot.manifests || [];
+    const rows = manifests.length
+      ? manifests.map((manifest) => `<div class="xray-row"><div><div class="todo-title">${escapeHtml(manifest.team_id || "agent")} · ${escapeHtml(String(manifest.task_id || "manual run").slice(0, 8))}</div><div class="skill-path">${escapeHtml(manifest.ai_id || "unknown AI")} · ${escapeHtml(manifest.total_chars)} chars · ${escapeHtml(formatDate(manifest.created_at))}</div></div><button class="button-secondary" type="button" data-action="xray-open" data-id="${escapeHtml(manifest.id)}">Inspect</button></div>`).join("")
+      : `<div class="empty-state"><div><strong>No compiled prompts yet</strong>Run a task or message your Manager, then inspect the exact four-layer prompt here.</div></div>`;
+    return `<section class="card"><div class="card-title-row"><h2 class="card-title">Prompt X-Ray</h2><span class="form-note">${manifests.length} recent run(s)</span></div>${rows}</section>`;
+  }
+
+  function renderBrain() {
+    const bodies = { project: renderProjectBrain, teams: renderTeamBrains, rules: renderRulesAndSkills, xray: renderPromptXray };
+    const body = (bodies[state.brainTab] || renderProjectBrain)();
+    const action = `<button class="button-secondary" type="button" data-action="scan-brain">${icon("bolt", 14)}Auto-Scan Repo</button>`;
+    return `<div class="content-inner">${pageHeader("Injections & Brain", action)}${brainTabBar()}${body}</div>`;
+  }
+
+  function openXray(id) {
+    const manifest = (state.snapshot.manifests || []).find((item) => item.id === id);
+    if (!manifest) { toast("That manifest is no longer available.", true); return; }
+    let layers = [];
+    try { layers = JSON.parse(manifest.layers_summary_json || "[]"); } catch (error) { layers = []; }
+    const layerRows = layers.map((layer) => `<div class="xray-layer"><b>Layer ${escapeHtml(layer.layer)} · ${escapeHtml(layer.title)}</b><span>${escapeHtml(layer.chars)} chars${layer.truncated ? " · truncated" : ""}</span></div>`).join("");
+    const body = `<div class="form-stack">
+      <div class="agent-meta"><span class="badge tier-badge">${escapeHtml(manifest.team_id || "agent")}</span><span class="badge">${escapeHtml(manifest.total_chars)} total chars</span><span class="badge">${escapeHtml(formatDate(manifest.created_at))}</span></div>
+      <div class="form-stack">${layerRows || '<div class="form-note">No layer summary recorded.</div>'}</div>
+      <details open><summary class="field-label">Compiled system prompt</summary><pre class="prompt-block">${escapeHtml(manifest.compiled_system_prompt || "")}</pre></details>
+      <details><summary class="field-label">Compiled user context</summary><pre class="prompt-block">${escapeHtml(manifest.compiled_user_context || "")}</pre></details>
+    </div>`;
+    renderModal(`Prompt X-Ray · ${manifest.team_id || "agent"}`, body, `<button type="button" class="button-secondary" data-action="close-modal">Close</button>`);
+  }
+
   function renderView() {
     const content = $("#content");
     switch (state.view) {
+      case "manager":
+        content.innerHTML = renderManager();
+        { const feed = $("#manager-feed"); if (feed) feed.scrollTop = feed.scrollHeight; }
+        break;
+      case "brain": content.innerHTML = renderBrain(); break;
       case "tasks": content.innerHTML = renderTasks(); break;
       case "agents": content.innerHTML = renderAgents(); break;
       case "telemetry": content.innerHTML = renderTelemetry(); break;
@@ -638,6 +847,19 @@
     const entries = (state.snapshot.logs || []).slice(-12).reverse();
     const feed = entries.length ? entries.map((entry) => `<article class="chat-message ${entry.level === "error" || entry.level === "warning" ? "system" : ""}"><div class="chat-role">${escapeHtml(entry.stream)} · ${escapeHtml(formatDate(entry.created_at))}</div><strong>${escapeHtml(entry.actor || entry.agent_id || "System")}</strong><br>${escapeHtml(entry.message)}</article>`).join("") : `<div class="empty-state"><div><strong>Activity feed is clear</strong>Run and agent actions appear here.</div></div>`;
     return `<div class="drawer-feed">${feed}</div>`;
+  }
+
+  function openCallRoom(meetingId) {
+    const meeting = (state.snapshot.scheduled_meetings || []).find((m) => m.id === meetingId);
+    const leads = ["Manager", "Marketing/Product", "Plan", "Dev", "Red"];
+    const body = `<div class="form-stack">
+      <div class="form-row" style="gap:6px;flex-wrap:wrap">${leads.map((lead) => `<span class="badge standby-badge">${escapeHtml(lead)}</span>`).join("")}</div>
+      <div id="call-transcript" class="manager-chat-scroll" style="max-height:260px"></div>
+      <label><span class="field-label">Agreed spec</span><textarea id="call-spec" class="field-textarea" placeholder="Spec to hand off to Plan -> Dev -> QA/Red/Blue"></textarea></label>
+      <div class="form-row"><button class="button-primary" type="button" data-action="ptt-start">Push to Talk</button><button class="button-secondary" type="button" data-action="ptt-stop">Release</button><button class="button-danger" type="button" data-action="end-call" data-id="${escapeHtml(meetingId)}">End Call &amp; Start Building</button></div>
+      <div class="form-note">PTT captures via PipeWire/arecord; TTS falls back to text if piper missing.</div>
+    </div>`;
+    renderModal(`Live Group Call · ${meeting?.title || "Meeting"}`, body, `<button type="button" class="button-secondary" data-action="close-modal">Close</button>`);
   }
 
   function renderModal(title, body, footer = "", id = "modal-form") {
@@ -688,6 +910,10 @@
       <div class="form-grid">
         <label><span class="field-label">Team</span><select class="field-select" name="team">${teamOptions}</select></label>
         <label><span class="field-label">Provider</span><input class="field-input" value="${escapeHtml(unit.provider)}" disabled></label>
+      </div>
+      <div class="form-grid">
+        <label><span class="field-label">Capability tier</span><select class="field-select" name="capability_tier"><option value="fast"${unit.capability_tier === "fast" ? " selected" : ""}>Fast</option><option value="balanced"${unit.capability_tier === "balanced" ? " selected" : ""}>Balanced</option><option value="heavy_reasoning"${unit.capability_tier === "heavy_reasoning" ? " selected" : ""}>Heavy reasoning</option></select></label>
+        <label><span class="field-label">Fleet state</span><input class="field-input" value="${escapeHtml(unitStatus(unit).label)}" disabled></label>
       </div>
       <label><span class="field-label">Primary model</span><input class="field-input mono" name="primary_model" maxlength="200" value="${escapeHtml(unit.primary_model || "")}" placeholder="Primary model id"></label>
       <label><span class="field-label">Fallback model</span><input class="field-input mono" name="fallback_model" maxlength="200" value="${escapeHtml(unit.fallback_model || "")}" placeholder="Fallback model id"></label>
@@ -950,6 +1176,7 @@
           fallback_model: String(data.get("fallback_model") || ""),
           enabled: data.get("enabled") === "on",
         } });
+        await call("set_ai_tier", { id: String(data.get("id") || ""), tier: String(data.get("capability_tier") || "balanced") });
         closeModal();
         await refreshSnapshot();
         toast("AI updated.");
@@ -981,6 +1208,99 @@
         await call("set_project", { input: { path: String(data.get("path") || ""), target_url: String(data.get("target_url") || "") } });
         await refreshSnapshot();
         toast("Workspace saved.");
+      } catch (error) { toast(error.message, true); }
+    } else if (form.id === "manager-form") {
+      event.preventDefault();
+      const data = new FormData(form);
+      const message = String(data.get("message") || "").trim();
+      if (!message || state.managerSending) return;
+      state.managerSending = true;
+      const textarea = form.querySelector("textarea");
+      if (textarea) textarea.value = "";
+      try {
+        await call("send_manager_message", { message });
+        await refreshSnapshot();
+      } catch (error) {
+        toast(error.message, true);
+        await refreshSnapshot().catch(() => {});
+      } finally {
+        state.managerSending = false;
+        renderView();
+      }
+    } else if (form.id === "hdd-form") {
+      event.preventDefault();
+      const data = new FormData(form);
+      try {
+        await call("save_hdd_entry", { input: {
+          category: String(data.get("category") || "project_notes"),
+          key: String(data.get("key") || ""),
+          content: String(data.get("content") || ""),
+          importance: Number(data.get("importance") || 3),
+        } });
+        form.reset();
+        await refreshSnapshot();
+        toast("Saved to the Manager HDD.");
+      } catch (error) { toast(error.message, true); }
+    } else if (form.id === "brain-memory-form") {
+      event.preventDefault();
+      const data = new FormData(form);
+      try {
+        await call("save_workspace_memory", { input: {
+          project_name: String(data.get("project_name") || ""),
+          project_summary: String(data.get("project_summary") || ""),
+          hard_guardrails: String(data.get("hard_guardrails") || ""),
+        } });
+        await refreshSnapshot();
+        toast("Project brain saved.");
+      } catch (error) { toast(error.message, true); }
+    } else if (form.id === "todo-form") {
+      event.preventDefault();
+      const data = new FormData(form);
+      try {
+        await call("save_shared_todo", { input: {
+          title: String(data.get("title") || ""),
+          description: String(data.get("description") || ""),
+          assigned_team: String(data.get("assigned_team") || "Dev"),
+          priority: Number(data.get("priority") || 3),
+          complexity: String(data.get("complexity") || "medium"),
+          verification_cmd: String(data.get("verification_cmd") || ""),
+          target_files: String(data.get("target_files") || "").split(/\r?\n/).map((value) => value.trim()).filter(Boolean),
+        } });
+        form.reset();
+        await refreshSnapshot();
+        toast("TODO added to the shared board.");
+      } catch (error) { toast(error.message, true); }
+    } else if (form.id === "team-brain-form") {
+      event.preventDefault();
+      const data = new FormData(form);
+      const capabilities = Array.from(form.querySelectorAll('input[name="capability"]:checked')).map((input) => input.value);
+      try {
+        await call("save_team_profile", { input: {
+          team_id: String(data.get("team_id") || ""),
+          role_mission: String(data.get("role_mission") || ""),
+          system_persona: String(data.get("system_persona") || ""),
+          guardrail_rules: String(data.get("guardrail_rules") || ""),
+          allowed_capabilities: capabilities,
+          preferred_tier: String(data.get("preferred_tier") || "balanced"),
+        } });
+        await refreshSnapshot();
+        toast("Team brain saved. Every AI in this team inherits it now.");
+      } catch (error) { toast(error.message, true); }
+    } else if (form.id === "injection-form") {
+      event.preventDefault();
+      const data = new FormData(form);
+      try {
+        await call("save_injection", { input: {
+          scope: String(data.get("scope") || "global"),
+          target_id: String(data.get("target_id") || ""),
+          title: String(data.get("title") || ""),
+          content: String(data.get("content") || ""),
+          priority: Number(data.get("priority") || 50),
+          enabled: true,
+        } });
+        form.reset();
+        await refreshSnapshot();
+        toast("Standing rule added.");
       } catch (error) { toast(error.message, true); }
     } else if (form.id === "ops-form") {
       event.preventDefault();
@@ -1115,6 +1435,74 @@
         await call("retry_task", { id: button.dataset.id });
         await refreshSnapshot();
         toast("Task queued for retry.");
+      } else if (action === "brain-tab") {
+        state.brainTab = button.getAttribute("data-tab") || "project";
+        renderView();
+      } else if (action === "brain-team") {
+        state.brainTeam = button.getAttribute("data-team") || "Dev";
+        renderView();
+      } else if (action === "scan-brain") {
+        button.disabled = true;
+        const commands = await call("scan_and_store_workspace_brain");
+        await refreshSnapshot();
+        toast(commands.length ? `Repo scanned · detected: ${commands.join(" | ")}` : "Repo scanned and the project brain was drafted.");
+      } else if (action === "wake-standby") {
+        const team = button.getAttribute("data-team") || "Dev";
+        button.disabled = true;
+        const result = await call("fleet_action", { action: "wake_standby", aiId: "", team });
+        await refreshSnapshot();
+        toast(result);
+      } else if (action === "manager-clear") {
+        if (!window.confirm("Clear the Manager conversation? Long-term HDD memory is kept.")) return;
+        await call("clear_manager_chat");
+        await refreshSnapshot();
+        toast("Manager conversation cleared. HDD memory retained.");
+      } else if (action === "todo-delete") {
+        if (!window.confirm("Remove this TODO from the shared board?")) return;
+        await call("delete_shared_todo", { id: button.dataset.id });
+        await refreshSnapshot();
+        toast("TODO removed.");
+      } else if (action === "todo-escalate") {
+        const result = await call("escalate_shared_todo", { id: button.dataset.id });
+        await refreshSnapshot();
+        toast(result);
+      } else if (action === "injection-toggle") {
+        await call("set_injection_enabled", { id: button.dataset.id, enabled: button.dataset.enabled !== "true" });
+        await refreshSnapshot();
+      } else if (action === "injection-delete") {
+        if (!window.confirm("Delete this standing rule?")) return;
+        await call("delete_injection", { id: button.dataset.id });
+        await refreshSnapshot();
+      } else if (action === "skill-pin") {
+        await call("set_skill_pinned", { path: button.dataset.path, pinned: button.dataset.pinned !== "true" });
+        await refreshSnapshot();
+        toast(button.dataset.pinned === "true" ? "Playbook unpinned." : "Playbook pinned for auto-injection.");
+      } else if (action === "xray-open") {
+        openXray(button.dataset.id);
+      } else if (action === "hdd-delete") {
+        await call("delete_hdd_entry", { id: button.dataset.id });
+        await refreshSnapshot();
+      } else if (action === "schedule-meeting") {
+        const title = window.prompt("Meeting title", "Strategy sync");
+        if (!title) return;
+        const topic = window.prompt("Topic", title) || title;
+        await call("send_manager_message", { message: `Schedule a meeting titled "${title}" about "${topic}" with Manager, Marketing/Product, Plan, Dev, and Red. Prepare it now.` });
+        await refreshSnapshot();
+        toast("Meeting scheduled via Manager.");
+      } else if (action === "join-call") {
+        openCallRoom(button.dataset.id);
+      } else if (action === "ptt-start") {
+        try { await call("start_ptt_recording"); button.classList.add("is-running"); button.textContent = "Recording…"; } catch (e) { toast(e.message, true); }
+      } else if (action === "ptt-stop") {
+        try {
+          const text = await call("stop_ptt_and_transcribe");
+          const transcript = $("#call-transcript");
+          if (transcript && text) { const p = document.createElement("div"); p.className = "chat-message ceo"; p.textContent = text; transcript.appendChild(p); transcript.scrollTop = transcript.scrollHeight; }
+          button.classList.remove("is-running"); button.textContent = "Push to Talk";
+        } catch (e) { toast(e.message, true); }
+      } else if (action === "end-call") {
+        const meetingId = button.dataset.id;
+        try { await call("complete_meeting", { id: meetingId, transcript: [], agreedSpec: $("#call-spec")?.value || "" }); await refreshSnapshot(); closeModal(); toast("Call ended. Handoff saved."); } catch (e) { toast(e.message, true); }
       } else if (action === "reset-profile") {
         openResetConfirmation();
       } else if (action === "confirm-reset") {
@@ -1150,6 +1538,17 @@
         await call("update_ai_unit", { input: { id: target.dataset.unitMove, team: target.value } });
         await refreshSnapshot();
         toast("AI reassigned.");
+      } catch (error) { toast(error.message, true); await refreshSnapshot().catch(() => {}); }
+    } else if (target.matches("[data-manager-slot]")) {
+      try {
+        await call("set_manager_slot", { aiId: target.value || "", displayName: "" });
+        await refreshSnapshot();
+        toast(target.value ? "Manager slot pinned." : "Manager will auto-pick the healthiest heavy slot.");
+      } catch (error) { toast(error.message, true); await refreshSnapshot().catch(() => {}); }
+    } else if (target.matches("[data-todo-status]")) {
+      try {
+        await call("update_shared_todo", { input: { id: target.dataset.todoStatus, status: target.value } });
+        await refreshSnapshot();
       } catch (error) { toast(error.message, true); await refreshSnapshot().catch(() => {}); }
     } else if (target.matches("[data-solo-filter]")) {
       applySoloFilters();

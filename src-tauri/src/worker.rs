@@ -254,8 +254,18 @@ async fn execute_claim(db: Database, router: &ProviderRouter, run: ClaimedRun) {
     }
     if success {
         let details = json!({"run_id":run.run_id,"task_id":run.task.id}).to_string();
+        let _ = db.handoff_append(&crate::memory::HandoffEntry {
+            workspace_path: run.project_path.clone(),
+            actor_ai_id: run.agent.id.clone(),
+            actor_team: run.agent.team.clone(),
+            action_type: "build_passed".to_owned(),
+            summary: format!("{} finished '{}': {}", run.agent.name, run.task.title, summary.chars().take(400).collect::<String>()),
+            files_touched: run.task.allowed_files.clone(),
+            ..crate::memory::HandoffEntry::default()
+        });
         let _ = db.append_log(&run.agent.id, &run.agent.name, log_team(&run.agent), "run", &summary, "info", &details);
     } else {
+        let _ = crate::watchdog::on_task_failure(&db, &run.task.id, &run.agent, &error);
         let details = json!({"run_id":run.run_id,"task_id":run.task.id}).to_string();
         let _ = db.append_log(&run.agent.id, &run.agent.name, log_team(&run.agent), "run", &error, "error", &details);
         tracing::warn!(run_id = %run.run_id, agent = %run.agent.name, error = %error, "agent run failed");
@@ -289,7 +299,29 @@ async fn execute_claim_inner(db: Database, router: &ProviderRouter, run: &Claime
         }
     }
     let memories = db.recent_memory(&run.agent.id, 8)?.into_iter().map(|memory| redact_sensitive_text(&memory)).collect::<Vec<_>>();
-    let system_prompt = task_system_prompt(run, &allowed_files);
+    let base_system_prompt = task_system_prompt(run, &allowed_files);
+    // Role-scoped injection engine: the team brain, standing rules, sliced shared
+    // memory, and matched playbooks are compiled under a hard budget and recorded
+    // as an injection manifest for the Prompt X-Ray view.
+    let compiled = crate::injector::compile_agent_prompt(&db, &crate::injector::CompileRequest {
+        ai_id: run.agent.id.clone(),
+        team: run.agent.team.clone(),
+        role_prompt: String::new(),
+        task_id: Some(run.task.id.clone()),
+        workspace_path: run.project_path.clone(),
+        max_context_chars: crate::injector::DEFAULT_MAX_CONTEXT_CHARS,
+        keywords: std::iter::once(run.task.title.clone())
+            .chain(std::iter::once(run.task.stage.clone()))
+            .chain(allowed_files.iter().cloned())
+            .collect(),
+        pinned_skills: Vec::new(),
+        record_manifest: true,
+    }).unwrap_or_default();
+    let system_prompt = if compiled.system_prompt.trim().is_empty() {
+        base_system_prompt
+    } else {
+        format!("{base_system_prompt}\n\n--- ROLE-SCOPED INJECTION ENGINE ---\n{}", compiled.system_prompt)
+    };
     let target_prompt = safe_target_prompt(&run.target_url);
     let open_threats_text = if open_threats.is_empty() {
         "No open Red Team findings are currently recorded.".to_owned()
@@ -319,6 +351,7 @@ async fn execute_claim_inner(db: Database, router: &ProviderRouter, run: &Claime
         open_threats_text,
         target_prompt,
     );
+    let injected_context = compiled.user_context.clone();
     let mut context = ToolContext {
         db: db.clone(),
         app: None,
@@ -348,6 +381,7 @@ async fn execute_claim_inner(db: Database, router: &ProviderRouter, run: &Claime
         goose_skills: HashMap::new(),
     };
     ensure_task_checkpoint(&mut context)?;
+    let user_prompt = if injected_context.trim().is_empty() { user_prompt } else { format!("{user_prompt}\n\n{injected_context}") };
     let messages = vec![
         ChatMessage::text("system", system_prompt),
         ChatMessage::text("user", user_prompt),
@@ -2234,7 +2268,7 @@ fn redact_sensitive_line(line: &str) -> String {
     if is_sensitive_line(line) { "[REDACTED: possible credential]".to_owned() } else { line.to_owned() }
 }
 
-fn redact_sensitive_text(value: &str) -> String {
+pub(crate) fn redact_sensitive_text(value: &str) -> String {
     value.split('\n').map(redact_sensitive_line).collect::<Vec<_>>().join("\n")
 }
 

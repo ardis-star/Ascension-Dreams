@@ -143,7 +143,7 @@ impl ProviderRouter {
         let db = self.db.clone();
         let agent_id = agent_id.to_owned();
         let agent_id_for_lookup = agent_id.clone();
-        let credentials = task::spawn_blocking(move || db.credentials_for_agent(&agent_id_for_lookup))
+        let mut credentials = task::spawn_blocking(move || db.credentials_for_agent(&agent_id_for_lookup))
             .await.context("read API credentials")??;
         if credentials.is_empty() {
             return Err(anyhow!("No enabled API key is assigned to this agent"));
@@ -152,9 +152,15 @@ impl ProviderRouter {
         let mut cooling = false;
         let mut bypass_next_cooldown = false;
         let mut last_route_error = None::<String>;
-        'routes: for (credential_index, credential) in credentials.iter().enumerate() {
+        let mut rescue_attempted = false;
+        let mut credential_index = 0usize;
+        // Index-based so the watchdog can append a freshly woken standby slot to
+        // this same request without restarting the caller's work.
+        'routes: while credential_index < credentials.len() {
+            let credential = credentials[credential_index].clone();
+            credential_index += 1;
             if !supported_providers().iter().any(|provider| *provider == credential.provider.as_str()) { continue; }
-            let model = route_model(credential);
+            let model = route_model(&credential);
             if model.is_empty() { return Err(anyhow!("No model is configured for {}", credential.provider)); }
             let base_url = if credential.provider == "Gemini" {
                 GEMINI_API_BASE.to_owned()
@@ -242,7 +248,7 @@ impl ProviderRouter {
                 if matches!(status.as_u16(), 401 | 402 | 403) {
                     let status_code = status.as_u16() as i64;
                     let elapsed = started.elapsed().as_secs_f64() * 1000.0;
-                    self.record_failure(credential, &model, status_code, elapsed, Some(&headers), turn_index, retry + 1).await?;
+                    self.record_failure(&credential, &model, status_code, elapsed, Some(&headers), turn_index, retry + 1).await?;
                     failover_reason = Some(("authentication_or_quota_rejected".to_owned(), status_code));
                     last_route_error = Some(format!("{} rejected the configured key (HTTP {status_code})", credential.provider));
                     break;
@@ -250,7 +256,7 @@ impl ProviderRouter {
 
                 if !status.is_success() {
                     let elapsed = started.elapsed().as_secs_f64() * 1000.0;
-                    self.record_failure(credential, &model, status.as_u16() as i64, elapsed, Some(&headers), turn_index, retry + 1).await?;
+                    self.record_failure(&credential, &model, status.as_u16() as i64, elapsed, Some(&headers), turn_index, retry + 1).await?;
                     return Err(anyhow!("{} returned HTTP {}", credential.provider, status.as_u16()));
                 }
 
@@ -319,13 +325,30 @@ impl ProviderRouter {
                 });
             }
             if let Some((reason, status_code)) = failover_reason {
-                if let Some(next) = credentials.iter().skip(credential_index + 1)
+                // Autonomous self-healing: quota exhaustion, rate limiting, and
+                // rejected keys pull a hot-standby slot into this team and retry.
+                if !rescue_attempted && matches!(status_code, 401 | 402 | 403 | 429 | 500 | 502 | 503 | 504) {
+                    rescue_attempted = true;
+                    if let Some(stolen) = crate::watchdog::rescue(
+                        self.db.clone(),
+                        credential.id.clone(),
+                        status_code,
+                        String::new(),
+                    ).await {
+                        if !credentials.iter().any(|existing| existing.id == stolen.id) {
+                            credentials.push(stolen);
+                        }
+                        bypass_next_cooldown = true;
+                        continue 'routes;
+                    }
+                }
+                if let Some(next) = credentials.iter().skip(credential_index)
                     .find(|candidate| supported_providers().iter().any(|provider| *provider == candidate.provider.as_str()))
                 {
                     let next_model = route_model(next);
                     let db = self.db.clone();
                     let agent_id_for_log = agent_id.clone();
-                    let from = (*credential).clone();
+                    let from = credential.clone();
                     let to = (*next).clone();
                     let from_model = model.clone();
                     let to_model = next_model;
@@ -344,6 +367,134 @@ impl ProviderRouter {
             Err(anyhow!("All configured provider/model routes are cooling down"))
         } else {
             Err(anyhow!("No available provider/model route for this agent"))
+        }
+    }
+
+    /// Run one logical turn against an explicit AI slot (not an agent). Used by
+    /// the Manager so its brain can be any slot, with the same native-tools →
+    /// JSON-fallback downgrade the worker path uses.
+    pub async fn complete_key_turn(
+        &self,
+        key_id: &str,
+        messages: Vec<ChatMessage>,
+        tools: &[ToolDefinition],
+        turn_index: usize,
+    ) -> Result<AgentTurn> {
+        let db = self.db.clone();
+        let id = key_id.to_owned();
+        let credential = task::spawn_blocking(move || db.credential_by_id(&id))
+            .await.context("read API credential")??;
+        let model = route_model(&credential);
+        if model.is_empty() { return Err(anyhow!("No model is configured for {}", credential.provider)); }
+        let base_url = if credential.provider == "Gemini" {
+            GEMINI_API_BASE.to_owned()
+        } else if credential.base_url.trim().is_empty() {
+            crate::db::provider_base_url(&credential.provider)
+        } else {
+            credential.base_url.trim_end_matches('/').to_owned()
+        };
+        if base_url.is_empty() { return Err(anyhow!("No endpoint is configured for {}", credential.provider)); }
+
+        let mut use_native_tools = !tools.is_empty();
+        let mut json_fallback_used = false;
+        let mut retry = 0usize;
+        loop {
+            let request_messages = if use_native_tools { messages.clone() } else { json_tool_messages(&messages, tools) };
+            let request_tools = if use_native_tools { tools } else { &[] };
+            let started = Instant::now();
+            let request = self.build_request(&credential, &base_url, &model, &request_messages, request_tools);
+            let response = match request.send().await {
+                Ok(response) => response,
+                Err(error) => {
+                    let elapsed = started.elapsed().as_secs_f64() * 1000.0;
+                    self.record_failure(&credential, &model, 0, elapsed, None, turn_index, retry + 1).await?;
+                    let category = if error.is_timeout() { "timeout" }
+                        else if error.is_connect() { "connection" }
+                        else if error.is_decode() { "response decoding" }
+                        else { "transport" };
+                    return Err(anyhow!("Request to {} failed ({category})", credential.provider));
+                }
+            };
+            let status = response.status();
+            let headers = response.headers().clone();
+            if use_native_tools && !tools.is_empty() && is_tool_compatibility_error(status) {
+                let elapsed = started.elapsed().as_secs_f64() * 1000.0;
+                self.record_failure(&credential, &model, status.as_u16() as i64, elapsed, Some(&headers), turn_index, retry + 1).await?;
+                use_native_tools = false;
+                json_fallback_used = true;
+                continue;
+            }
+            if status == StatusCode::TOO_MANY_REQUESTS || status == StatusCode::SERVICE_UNAVAILABLE {
+                let elapsed = started.elapsed().as_secs_f64() * 1000.0;
+                let status_code = status.as_u16() as i64;
+                self.record_failure(&credential, &model, status_code, elapsed, Some(&headers), turn_index, retry + 1).await?;
+                if retry >= 2 {
+                    return Err(anyhow!("{} is rate limited (HTTP {status_code})", credential.provider));
+                }
+                sleep(Duration::from_millis(400_u64.saturating_mul(1_u64 << retry))).await;
+                retry += 1;
+                continue;
+            }
+            if matches!(status.as_u16(), 401 | 402 | 403) {
+                let elapsed = started.elapsed().as_secs_f64() * 1000.0;
+                self.record_failure(&credential, &model, status.as_u16() as i64, elapsed, Some(&headers), turn_index, retry + 1).await?;
+                return Err(anyhow!("{} rejected the configured key (HTTP {})", credential.provider, status.as_u16()));
+            }
+            if !status.is_success() {
+                let elapsed = started.elapsed().as_secs_f64() * 1000.0;
+                self.record_failure(&credential, &model, status.as_u16() as i64, elapsed, Some(&headers), turn_index, retry + 1).await?;
+                return Err(anyhow!("{} returned HTTP {}", credential.provider, status.as_u16()));
+            }
+            let payload: Value = match response.json().await {
+                Ok(payload) => payload,
+                Err(_) => {
+                    let elapsed = started.elapsed().as_secs_f64() * 1000.0;
+                    self.record_failure(&credential, &model, status.as_u16() as i64, elapsed, Some(&headers), turn_index, retry + 1).await?;
+                    return Err(anyhow!("Could not decode {} response body", credential.provider));
+                }
+            };
+            let (content, mut tool_calls, input_tokens, output_tokens) = parse_turn(&credential.provider, &payload)?;
+            if tool_calls.is_empty() && !tools.is_empty() {
+                if let Some(call) = parse_json_tool_call(&content, tools) {
+                    tool_calls.push(call);
+                    json_fallback_used = true;
+                }
+            }
+            let response_ms = started.elapsed().as_secs_f64() * 1000.0;
+            let details = json!({
+                "status": status.as_u16(),
+                "request_id": header_text(&headers, "x-request-id"),
+                "key_id": credential.id,
+                "turn": turn_index,
+                "manager": true,
+                "json_fallback": json_fallback_used
+            }).to_string();
+            let db = self.db.clone();
+            let provider = credential.provider.clone();
+            let model_for_write = model.clone();
+            task::spawn_blocking(move || db.record_provider_success(
+                &provider,
+                &model_for_write,
+                status.as_u16() as i64,
+                response_ms,
+                None,
+                None,
+                None,
+                None,
+                input_tokens,
+                output_tokens,
+                &details,
+            )).await.context("persist provider turn telemetry")??;
+            return Ok(AgentTurn {
+                content,
+                tool_calls,
+                used_json_fallback: json_fallback_used,
+                provider: credential.provider.clone(),
+                model,
+                input_tokens,
+                output_tokens,
+                response_ms,
+            });
         }
     }
 

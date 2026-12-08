@@ -1,12 +1,35 @@
 use crate::{
     db::{suggested_agent_name, Database, WorkspaceSnapshot, AGENT_PRESETS},
+    injector::{self, SkillEntry},
+    manager,
+    memory::{self, WorkspaceScan},
     router::{self, ChatMessage, ModelCatalog, ProviderDetection, ProviderRouter},
+    watchdog,
     worker::{self, validate_relative_path},
 };
 use anyhow::{Context, Result};
 use serde::Deserialize;
-use std::{collections::HashSet, fs, path::Path};
+use uuid::Uuid;
+use std::{collections::HashSet, fs, path::Path, process::{Child, Command, Stdio}, sync::Mutex};
 use tauri::{AppHandle, Emitter, State};
+
+static PTT: Mutex<Option<PttRecording>> = Mutex::new(None);
+
+#[derive(Debug)]
+struct PttRecording {
+    child: Child,
+    path: String,
+}
+
+fn recorder_program() -> Option<(&'static str, Vec<&'static str>)> {
+    if Command::new("pw-record").arg("--version").output().is_ok() {
+        return Some(("pw-record", vec![]));
+    }
+    if Command::new("arecord").arg("--version").output().is_ok() {
+        return Some(("arecord", vec!["-f", "S16_LE", "-r", "16000", "-c", "1"]));
+    }
+    None
+}
 
 pub struct AppState {
     pub db: Database,
@@ -377,6 +400,335 @@ pub async fn send_ops_message(app: AppHandle, state: State<'_, AppState>, messag
     }
 }
 
+#[derive(Debug, Deserialize)]
+pub struct WorkspaceMemoryInput {
+    #[serde(default)]
+    pub workspace_path: String,
+    #[serde(default)]
+    pub project_name: String,
+    #[serde(default)]
+    pub project_summary: String,
+    #[serde(default)]
+    pub hard_guardrails: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SharedTodoInput {
+    #[serde(default)]
+    pub id: Option<String>,
+    #[serde(default)]
+    pub workspace_path: String,
+    pub title: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub assigned_team: String,
+    #[serde(default)]
+    pub assigned_ai_id: Option<String>,
+    #[serde(default)]
+    pub priority: i64,
+    #[serde(default)]
+    pub complexity: String,
+    #[serde(default)]
+    pub target_files: Vec<String>,
+    #[serde(default)]
+    pub verification_cmd: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SharedTodoPatchInput {
+    pub id: String,
+    #[serde(default)]
+    pub status: Option<String>,
+    #[serde(default)]
+    pub priority: Option<i64>,
+    #[serde(default)]
+    pub assigned_team: Option<String>,
+    #[serde(default)]
+    pub assigned_ai_id: Option<String>,
+    #[serde(default)]
+    pub complexity: Option<String>,
+    #[serde(default)]
+    pub verification_cmd: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct TeamProfileInput {
+    pub team_id: String,
+    #[serde(default)]
+    pub role_mission: String,
+    #[serde(default)]
+    pub system_persona: String,
+    #[serde(default)]
+    pub guardrail_rules: String,
+    #[serde(default)]
+    pub allowed_capabilities: Vec<String>,
+    #[serde(default)]
+    pub preferred_tier: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct InjectionInput {
+    #[serde(default)]
+    pub id: Option<String>,
+    pub scope: String,
+    #[serde(default)]
+    pub target_id: String,
+    pub title: String,
+    pub content: String,
+    #[serde(default = "default_injection_priority")]
+    pub priority: i64,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct HddInput {
+    pub category: String,
+    pub key: String,
+    pub content: String,
+    #[serde(default = "default_importance")]
+    pub importance: i64,
+}
+
+fn default_injection_priority() -> i64 { 50 }
+fn default_importance() -> i64 { 3 }
+fn default_true() -> bool { true }
+
+fn active_workspace(db: &Database) -> Result<String, String> {
+    db.snapshot().map(|snapshot| snapshot.project_path).map_err(|error| format!("SQLite snapshot: {error:#}"))
+}
+
+#[tauri::command]
+pub fn scan_workspace_brain(state: State<'_, AppState>) -> Result<WorkspaceScan, String> {
+    let workspace = active_workspace(&state.db)?;
+    memory::scan_workspace_brain(&workspace).map_err(|error| format!("Scan repo: {error:#}"))
+}
+
+#[tauri::command]
+pub fn scan_and_store_workspace_brain(app: AppHandle, state: State<'_, AppState>) -> Result<Vec<String>, String> {
+    let workspace = active_workspace(&state.db)?;
+    let before = mutation_marker(&state.db)?;
+    let scan = memory::scan_and_store(&state.db, &workspace).map_err(|error| format!("Scan repo: {error:#}"))?;
+    emit_snapshot_if_mutated(&app, &state.db, before);
+    Ok(scan.build_commands.into_iter().chain(scan.test_commands).collect())
+}
+
+#[tauri::command]
+pub fn save_workspace_memory(app: AppHandle, state: State<'_, AppState>, input: WorkspaceMemoryInput) -> Result<(), String> {
+    let workspace = if input.workspace_path.trim().is_empty() { active_workspace(&state.db)? } else { input.workspace_path };
+    let before = mutation_marker(&state.db)?;
+    state.db
+        .save_workspace_memory(&workspace, &input.project_name, &input.project_summary, &input.hard_guardrails)
+        .map_err(|error| format!("Save project brain: {error:#}"))?;
+    emit_snapshot_if_mutated(&app, &state.db, before);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn save_shared_todo(app: AppHandle, state: State<'_, AppState>, input: SharedTodoInput) -> Result<String, String> {
+    let workspace = if input.workspace_path.trim().is_empty() { active_workspace(&state.db)? } else { input.workspace_path };
+    let before = mutation_marker(&state.db)?;
+    let priority = if input.priority == 0 { 3 } else { input.priority };
+    let complexity = if input.complexity.trim().is_empty() { "medium".to_owned() } else { input.complexity };
+    let id = state.db.shared_todo_create(&memory::NewTodo {
+        id: input.id,
+        workspace_path: workspace,
+        title: input.title,
+        description: input.description,
+        assigned_team: input.assigned_team,
+        assigned_ai_id: input.assigned_ai_id,
+        priority,
+        complexity,
+        target_files: input.target_files,
+        verification_cmd: input.verification_cmd,
+        created_by: "user".to_owned(),
+    }).map_err(|error| format!("Save TODO: {error:#}"))?;
+    emit_snapshot_if_mutated(&app, &state.db, before);
+    Ok(id)
+}
+
+#[tauri::command]
+pub fn update_shared_todo(app: AppHandle, state: State<'_, AppState>, input: SharedTodoPatchInput) -> Result<(), String> {
+    let before = mutation_marker(&state.db)?;
+    state.db.shared_todo_update(&input.id, &memory::TodoPatch {
+        status: input.status,
+        priority: input.priority,
+        assigned_team: input.assigned_team,
+        assigned_ai_id: input.assigned_ai_id.map(Some),
+        complexity: input.complexity,
+        verification_cmd: input.verification_cmd,
+        ..memory::TodoPatch::default()
+    }).map_err(|error| format!("Update TODO: {error:#}"))?;
+    emit_snapshot_if_mutated(&app, &state.db, before);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn delete_shared_todo(app: AppHandle, state: State<'_, AppState>, id: String) -> Result<(), String> {
+    let before = mutation_marker(&state.db)?;
+    state.db.shared_todo_delete(&id).map_err(|error| format!("Delete TODO: {error:#}"))?;
+    emit_snapshot_if_mutated(&app, &state.db, before);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn escalate_shared_todo(app: AppHandle, state: State<'_, AppState>, id: String) -> Result<String, String> {
+    let before = mutation_marker(&state.db)?;
+    let escalation = watchdog::escalate_todo(&state.db, &id, "Manual escalation from the brain view")
+        .map_err(|error| format!("Escalate TODO: {error:#}"))?;
+    emit_snapshot_if_mutated(&app, &state.db, before);
+    Ok(if escalation.escalated {
+        format!("Escalated to a {} slot.", escalation.tier)
+    } else {
+        format!("Not escalated: {}", escalation.reason)
+    })
+}
+
+#[tauri::command]
+pub fn save_team_profile(app: AppHandle, state: State<'_, AppState>, input: TeamProfileInput) -> Result<(), String> {
+    let before = mutation_marker(&state.db)?;
+    state.db.save_team_profile(
+        &input.team_id,
+        &input.role_mission,
+        &input.system_persona,
+        &input.guardrail_rules,
+        &input.allowed_capabilities,
+        &input.preferred_tier,
+    ).map_err(|error| format!("Save team brain: {error:#}"))?;
+    emit_snapshot_if_mutated(&app, &state.db, before);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn save_injection(app: AppHandle, state: State<'_, AppState>, input: InjectionInput) -> Result<String, String> {
+    let before = mutation_marker(&state.db)?;
+    let id = state.db.save_prompt_injection(
+        input.id.as_deref(),
+        &input.scope,
+        &input.target_id,
+        &input.title,
+        &input.content,
+        input.priority,
+        input.enabled,
+    ).map_err(|error| format!("Save injection: {error:#}"))?;
+    emit_snapshot_if_mutated(&app, &state.db, before);
+    Ok(id)
+}
+
+#[tauri::command]
+pub fn set_injection_enabled(app: AppHandle, state: State<'_, AppState>, id: String, enabled: bool) -> Result<(), String> {
+    let before = mutation_marker(&state.db)?;
+    state.db.set_prompt_injection_enabled(&id, enabled).map_err(|error| format!("Toggle injection: {error:#}"))?;
+    emit_snapshot_if_mutated(&app, &state.db, before);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn delete_injection(app: AppHandle, state: State<'_, AppState>, id: String) -> Result<(), String> {
+    let before = mutation_marker(&state.db)?;
+    state.db.delete_prompt_injection(&id).map_err(|error| format!("Delete injection: {error:#}"))?;
+    emit_snapshot_if_mutated(&app, &state.db, before);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn set_skill_pinned(app: AppHandle, state: State<'_, AppState>, path: String, pinned: bool) -> Result<(), String> {
+    let before = mutation_marker(&state.db)?;
+    state.db.set_skill_pinned(&path, pinned).map_err(|error| format!("Pin skill: {error:#}"))?;
+    emit_snapshot_if_mutated(&app, &state.db, before);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn scan_skills(state: State<'_, AppState>) -> Result<Vec<SkillEntry>, String> {
+    let workspace = active_workspace(&state.db)?;
+    let pinned = state.db.pinned_skills().map_err(|error| format!("Read pinned skills: {error:#}"))?;
+    Ok(injector::discover_skills(&workspace, &pinned))
+}
+
+#[tauri::command]
+pub fn set_ai_tier(app: AppHandle, state: State<'_, AppState>, id: String, tier: String) -> Result<(), String> {
+    let before = mutation_marker(&state.db)?;
+    state.db.set_ai_capability_tier(&id, &tier).map_err(|error| format!("Save AI tier: {error:#}"))?;
+    emit_snapshot_if_mutated(&app, &state.db, before);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn fleet_action(app: AppHandle, state: State<'_, AppState>, action: String, ai_id: String, team: String) -> Result<String, String> {
+    let before = mutation_marker(&state.db)?;
+    let result = match action.as_str() {
+        "assign" => state.db.promote_slot(&ai_id, &team)
+            .map(|agent| format!("{} is now in {}", agent.name, agent.team))
+            .map_err(|error| format!("Assign AI: {error:#}")),
+        "wake_standby" => {
+            watchdog::wake_standby(&state.db, &team, 1)
+                .map(|agents| format!("Woke {} standby AI(s) into {}", agents.len(), team))
+                .map_err(|error| format!("Wake standby: {error:#}"))
+        }
+        "pause" => state.db.set_slot_paused(&ai_id, true)
+            .map(|_| "AI paused.".to_owned())
+            .map_err(|error| format!("Pause AI: {error:#}")),
+        "resume" => state.db.set_slot_paused(&ai_id, false)
+            .map(|_| "AI resumed.".to_owned())
+            .map_err(|error| format!("Resume AI: {error:#}")),
+        "clear_cooldown" => state.db.clear_slot_cooldown(&ai_id)
+            .map(|_| "Cooldown cleared.".to_owned())
+            .map_err(|error| format!("Clear cooldown: {error:#}")),
+        other => Err(format!("Unknown fleet action '{other}'")),
+    };
+    let result = result?;
+    emit_snapshot_if_mutated(&app, &state.db, before);
+    Ok(result)
+}
+
+#[tauri::command]
+pub fn set_manager_slot(app: AppHandle, state: State<'_, AppState>, ai_id: String, display_name: String) -> Result<(), String> {
+    let before = mutation_marker(&state.db)?;
+    state.db.save_manager_settings(&ai_id, &display_name).map_err(|error| format!("Save Manager slot: {error:#}"))?;
+    emit_snapshot_if_mutated(&app, &state.db, before);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn send_manager_message(app: AppHandle, state: State<'_, AppState>, message: String) -> Result<String, String> {
+    let before = mutation_marker(&state.db)?;
+    let result = manager::send_manager_message(state.db.clone(), state.router.clone(), &message).await;
+    emit_snapshot_if_mutated(&app, &state.db, before);
+    match result {
+        Ok(turn) => Ok(turn.reply),
+        Err(error) => Err(format!("Manager: {error:#}")),
+    }
+}
+
+#[tauri::command]
+pub fn save_hdd_entry(app: AppHandle, state: State<'_, AppState>, input: HddInput) -> Result<String, String> {
+    let before = mutation_marker(&state.db)?;
+    let id = state.db.hdd_upsert(&input.category, &input.key, &input.content, input.importance)
+        .map_err(|error| format!("Save HDD: {error:#}"))?;
+    emit_snapshot_if_mutated(&app, &state.db, before);
+    Ok(id)
+}
+
+#[tauri::command]
+pub fn delete_hdd_entry(app: AppHandle, state: State<'_, AppState>, id: String) -> Result<(), String> {
+    let before = mutation_marker(&state.db)?;
+    state.db.hdd_delete(&id).map_err(|error| format!("Delete HDD: {error:#}"))?;
+    emit_snapshot_if_mutated(&app, &state.db, before);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn clear_manager_chat(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    let before = mutation_marker(&state.db)?;
+    state.db.lock().map_err(|error| format!("SQLite lock: {error:#}"))?
+        .execute("DELETE FROM manager_chat_messages", [])
+        .map_err(|error| format!("Clear Manager chat: {error:#}"))?;
+    emit_snapshot_if_mutated(&app, &state.db, before);
+    Ok(())
+}
+
 fn mutation_marker(db: &Database) -> Result<i64, String> {
     db.mutation_marker().map_err(|error| format!("SQLite mutation marker: {error:#}"))
 }
@@ -473,3 +825,94 @@ const INFERENCE_SKIP_DIRS: &[&str] = &[
 const INFERENCE_EXTENSIONS: &[&str] = &[
     "rs", "js", "mjs", "cjs", "ts", "tsx", "jsx", "html", "css", "json", "toml", "md", "sql", "py", "go", "java", "kt", "cs", "sh", "yml", "yaml",
 ];
+
+#[tauri::command]
+pub async fn start_ptt_recording(app: AppHandle) -> Result<String, String> {
+    let mut guard = PTT.lock().map_err(|e| e.to_string())?;
+    if guard.is_some() {
+        return Err("recording already active".to_owned());
+    }
+    let (program, args) = recorder_program().ok_or_else(|| "no microphone recorder found (pw-record/arecord)".to_owned())?;
+    let path = std::env::temp_dir().join(format!("ascension-ptt-{}.wav", uuid::Uuid::new_v4()));
+    let path_str = path.to_string_lossy().to_string();
+    let mut cmd = Command::new(program);
+    for a in args { cmd.arg(a); }
+    // pw-record writes WAV when given .wav extension; arecord needs format flags already.
+    cmd.arg(&path_str).stdout(Stdio::null()).stderr(Stdio::null());
+    let child = cmd.spawn().map_err(|e| e.to_string())?;
+    *guard = Some(PttRecording { child, path: path_str.clone() });
+    let _ = app;
+    Ok(path_str)
+}
+
+#[tauri::command]
+pub async fn stop_ptt_and_transcribe(state: State<'_, AppState>) -> Result<String, String> {
+    let rec = {
+        let mut guard = PTT.lock().map_err(|e| e.to_string())?;
+        guard.take()
+    };
+    let rec = rec.ok_or_else(|| "no active recording".to_owned())?;
+    let mut child = rec.child;
+    let _ = child.kill();
+    let _ = child.wait();
+    // barge-in: nothing else to stop here; frontend stops TTS.
+    let bytes = fs::read(&rec.path).map_err(|e| e.to_string())?;
+    let _ = fs::remove_file(&rec.path);
+    if bytes.is_empty() { return Err("empty recording".to_owned()); }
+
+    let key_id = state.db.first_enabled_key_id("Groq").map_err(|e| e.to_string())?
+        .ok_or_else(|| "no enabled Groq key".to_owned())?;
+    let cred = state.db.credential_by_id(&key_id).map_err(|e| e.to_string())?;
+    let material = cred.secret.clone();
+
+    let part = reqwest::multipart::Part::bytes(bytes)
+        .file_name("audio.wav")
+        .mime_str("audio/wav")
+        .map_err(|e| e.to_string())?;
+    let form = reqwest::multipart::Form::new()
+        .part("file", part)
+        .text("model", "whisper-large-v3-turbo");
+    let client = reqwest::Client::new();
+    let resp = client
+        .post("https://api.groq.com/openai/v1/audio/transcriptions")
+        .bearer_auth(material)
+        .multipart(form)
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let body = resp.text().await.unwrap_or_default();
+        return Err(format!("groq transcription failed: {status} {body}"));
+    }
+    let json: serde_json::Value = resp.json().await.map_err(|e| e.to_string())?;
+    Ok(json.get("text").and_then(|v| v.as_str()).unwrap_or("").to_owned())
+}
+
+#[tauri::command]
+pub async fn speak_text(text: String) -> Result<(), String> {
+    // Best-effort Piper TTS; fall back silently if unavailable.
+    if Command::new("piper").arg("--version").output().is_err() { return Ok(()); }
+    // Locate a model file.
+    let model = ["/usr/share/piper/voices/en_US-lessac-medium.onnx", "/usr/local/share/piper/en_US-lessac-medium.onnx"]
+        .iter().find(|p| Path::new(p).exists()).copied();
+    let Some(model) = model else { return Ok(()); };
+    let tmp = std::env::temp_dir().join(format!("ascension-tts-{}.wav", uuid::Uuid::new_v4()));
+    let status = Command::new("piper")
+        .arg("-m").arg(model)
+        .arg("-f").arg(&tmp)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .and_then(|mut c| {
+            use std::io::Write;
+            if let Some(mut stdin) = c.stdin.take() { let _ = stdin.write_all(text.as_bytes()); }
+            c.wait()
+        });
+    if status.map(|s| s.success()).unwrap_or(false) {
+        let _ = Command::new("paplay").arg(&tmp).status();
+        let _ = fs::remove_file(&tmp);
+    }
+    Ok(())
+}
