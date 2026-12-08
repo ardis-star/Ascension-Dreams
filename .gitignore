@@ -5,3 +5,12 @@ src-tauri/target/
 *.db-shm
 .env
 .DS_Store
+
+target/
+*.db
+*.sqlite
+*.env
+*.key
+*.pem
+keys_import*
+munito*
